@@ -1,0 +1,162 @@
+name: Script checks
+
+on:
+  push:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/**'
+      - 'Software.list'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/**'
+      - 'Software.list'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Shell and workflow checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install the tools the workflow checks need
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev
+          python3 -m pip install --quiet pyyaml
+
+      - name: Check shell syntax
+        run: bash -n scripts/*.sh .githooks/*
+
+      - name: Check the workflows only use real github context fields
+        # An unknown ${{ github.* }} field is not an error at run time: GitHub
+        # substitutes an empty string. That is how a non-existent run-start
+        # timestamp silently broke every publish once, so the fields are checked
+        # here instead of being discovered in production.
+        run: |
+          python3 - <<'PY'
+          import glob
+          import re
+          import sys
+
+          # Fields of the github context; extend only from the official docs.
+          valid = {
+              "action", "actor", "actor_id", "api_url", "base_ref", "env", "event",
+              "event_name", "graphql_url", "head_ref", "job", "path", "ref",
+              "ref_name", "ref_type", "repository", "repository_id",
+              "repository_owner", "retention_days", "run_attempt", "run_id",
+              "run_number", "secret_source", "server_url", "sha", "token",
+              "triggering_actor", "workflow", "workflow_ref", "workflow_sha",
+              "workspace",
+          }
+
+          bad = []
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              text = open(path).read()
+              for match in re.finditer(r"\$\{\{\s*github\.([A-Za-z_][A-Za-z0-9_.]*)", text):
+                  field = match.group(1).split(".")[0]
+                  if field not in valid:
+                      bad.append(f"{path}: github.{match.group(1)}")
+
+          if bad:
+              print("Unknown github context fields:", file=sys.stderr)
+              for entry in bad:
+                  print("  " + entry, file=sys.stderr)
+              sys.exit(1)
+
+          print("All github context fields are valid")
+          PY
+
+      - name: Check that every run block in the workflows is valid shell
+        # GitHub substitutes ${{ ... }} and hands the result to bash, so a block
+        # can be valid YAML and still fail at run time. Each block is parsed here
+        # after substituting the expressions that have an obvious placeholder.
+        run: |
+          python3 - <<'PY'
+          import glob
+          import subprocess
+          import sys
+          import tempfile
+          import yaml
+
+          expressions = {
+              "inputs.repositories": "https://github.com/zitzhen/patchsplit",
+              "matrix.url": "https://github.com/zitzhen/patchsplit",
+              "github.run_id": "46640252167",
+              "github.repository": "zitzhen/zhento-Software-Source",
+              "secrets.R2_ACCOUNT_ID": "account",
+              "secrets.R2_BUCKET": "bucket",
+              "secrets.APT_GPG_PRIVATE_KEY": "key",
+              "secrets.APT_GPG_PASSPHRASE": "",
+              "secrets.APP_KEY": "key",
+              "steps.stage.outputs.run_dir": "2026-12-01-46640252167",
+              "steps.runs.outputs.run_dirs": "2026-12-01-46640252167",
+              "steps.token.outputs.token": "token",
+              "runner.temp": "/tmp/runner",
+              "strategy.job-index": "0",
+              "vars.APT_GPG_KEY_ID": "DEADBEEF",
+              "vars.APT_REPO_URL": "https://apt.zhento.zitzhen.cn",
+              "needs.prepare.outputs.filtered": "false",
+          }
+
+          bad = 0
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              doc = yaml.safe_load(open(path))
+              for job, spec in (doc.get("jobs") or {}).items():
+                  for step in spec.get("steps") or []:
+                      body = step.get("run")
+                      if not body:
+                          continue
+                      for expression, replacement in expressions.items():
+                          body = body.replace("${{ %s }}" % expression, replacement)
+                      # An unsubstituted expression is not fatal here: some
+                      # blocks quote ${{ ... }} as text on purpose. Only a block
+                      # that fails bash -n is an error.
+                      with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as handle:
+                          handle.write(body)
+                          script = handle.name
+                      result = subprocess.run(["bash", "-n", script],
+                                              capture_output=True, text=True)
+                      if result.returncode != 0:
+                          print(f"FAIL: {job} / {step.get('name')}: {result.stderr}", file=sys.stderr)
+                          bad += 1
+          if bad:
+              sys.exit(1)
+          print("All run blocks are valid shell")
+          PY
+
+      - name: Test the build-deb exit statuses
+        # A cleanup trap that ends on a failing test turned every green build into
+        # a reported failure, which skipped publish entirely.
+        run: ./scripts/test-build-deb-exit-status.sh
+
+      - name: Test the build log layout
+        run: ./scripts/test-build-logs.sh
+
+      - name: Test the log repository mirror and its releases
+        run: ./scripts/test-log-release.sh
+
+      - name: Test the optional repository filter
+        # The workflow input is hand-typed, so it is validated: an unlisted URL
+        # must stop the run, and a filtered publish must still index the packages
+        # it did not rebuild.
+        run: ./scripts/test-repository-filter.sh
+
+      - name: Test the workflow build steps under bash
+        # Guards against shell mistakes in run: blocks that only surface when a
+        # real publish runs, such as ${matrix.url#...} failing with a bad
+        # substitution after GitHub has substituted the expression.
+        run: |
+          for entry in $(./scripts/parse-software-list.sh Software.list \
+            | python3 -c 'import json,sys; print(" ".join(i["url"] for i in json.load(sys.stdin)))'); do
+            echo "--- $entry"
+            ./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml "$entry"
+          done
