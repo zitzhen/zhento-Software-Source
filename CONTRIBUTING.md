@@ -176,6 +176,24 @@ this with a long-lived token, and do not commit a key or a token.
 ./scripts/test-log-release.sh
 ```
 
+If you change a `run:` block in a workflow, exercise it locally before pushing.
+GitHub substitutes `${{ ... }}` expressions and then hands the result to bash, so
+an expression that looks like shell syntax can compile in the YAML and still fail
+at run time — a `${matrix.url#...}` written inline once broke every build with
+`bad substitution`. `scripts/test-workflow-build-step.sh` extracts the build step
+from the workflow and runs it under bash for a given matrix URL:
+
+```bash
+./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
+  https://github.com/zitzhen/patchsplit
+```
+
+The **Script checks** workflow runs that for every `Software.list` entry, along
+with `bash -n` over every script and every workflow `run:` block, the four test
+suites above, and a check that the workflows only reference real `github.*`
+context fields. A mistake here therefore fails the pull request instead of the
+next publish.
+
 The publish workflow also takes an optional `repositories` input: a
 comma-separated list of repository URLs that limits the run to those packages.
 Every URL must already be in `Software.list` — `scripts/select-software.sh` fails

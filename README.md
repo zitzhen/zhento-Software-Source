@@ -199,6 +199,15 @@ The S3 endpoint is derived as `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
 ./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs
 ```
 
+The test suites that the **Script checks** workflow runs on every push:
+
+```bash
+./scripts/test-build-deb-exit-status.sh   # build-deb exit statuses and logs
+./scripts/test-build-logs.sh              # log naming, staging and /log/ index
+./scripts/test-log-release.sh             # log repository mirror and releases
+./scripts/test-repository-filter.sh       # the repositories input and merge
+```
+
 Local builds need `git`, `devscripts`, `equivs`, `dpkg-dev`, and `sudo` for installing build dependencies.
 
 ## DCO and Git hooks
