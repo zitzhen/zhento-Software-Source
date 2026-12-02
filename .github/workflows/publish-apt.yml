@@ -301,3 +301,138 @@ jobs:
             --cache-control 'no-cache, max-age=60'
 
           echo "Repository published to $APT_REPO_URL"
+
+  publish-log-repo:
+    name: Mirror build logs to the log repository
+    # Archives the same logs into a dedicated repository as plain directories, one
+    # per run, and publishes a release named after the run with the log files and
+    # the .deb packages built by this run as assets. The packages are release
+    # assets only and are never committed to the log repository, so the git
+    # history stays text-only while the binaries remain downloadable.
+    # It runs alongside the R2 publication: a failure here must not block the apt
+    # repository from being updated.
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      LOG_REPO: zitzhen/ZSS-build-History
+      SOURCE_REPO: ${{ github.repository }}
+      APT_REPO_URL: ${{ vars.APT_REPO_URL || 'https://apt.zhento.zitzhen.cn' }}
+      APP_ID: '6025852'
+      APP_INSTALLATION_ID: '188263074'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # Do not leave the default GITHUB_TOKEN in .git/config: the push below
+          # must use the App token, and a persisted credential helper would
+          # otherwise take precedence and push with the wrong identity.
+          persist-credentials: false
+
+      - name: Download build logs
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/logs
+          pattern: build-log-*
+          merge-multiple: true
+
+      - name: Download the built packages
+        # Only this run's packages are attached, matching the rules for the logs:
+        # a partial rebuild publishes the packages it rebuilt, not the ones it
+        # left alone in the bucket. continue-on-error keeps a failed build from
+        # also costing the run its logs; the release then simply has no .deb.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/debs
+          pattern: package-*
+          merge-multiple: true
+
+      - name: Mint a GitHub App token
+        id: token
+        env:
+          APP_KEY: ${{ secrets.APP_KEY }}
+        # A token with no installation scope cannot push either, so the minting
+        # is gated on the secret being present: without it the job says what is
+        # missing instead of failing inside the API call.
+        run: |
+          : "${APP_KEY:?the APP_KEY secret is required}"
+          token="$(./scripts/github-app-token.sh "$APP_ID" "$APP_INSTALLATION_ID")"
+          # Never echo the token; mask it so an incidental log line cannot leak it.
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the log repository
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          # The App token authenticates the push; the default GITHUB_TOKEN can
+          # only write to this repository, not to the log repository.
+          git clone --quiet \
+            "https://x-access-token:${TOKEN}@github.com/${LOG_REPO}.git" \
+            "$RUNNER_TEMP/logrepo"
+          # Drop the token from the remote URL so it cannot leak from .git/config
+          # or be captured by git output later in the job.
+          git -C "$RUNNER_TEMP/logrepo" remote set-url origin \
+            "https://github.com/${LOG_REPO}.git"
+
+      - name: Stage the run's logs and rebuild the index
+        id: stage
+        run: |
+          # The date comes from the script itself; see the staging step above.
+          run_dir="$(./scripts/log-run-dir.sh "${{ github.run_id }}")"
+          echo "Run directory: $run_dir"
+          ./scripts/stage-log-repo.sh "$RUNNER_TEMP/logrepo" "$RUNNER_TEMP/logs" "$run_dir"
+          ./scripts/render-log-readme.sh "$RUNNER_TEMP/logrepo" "$LOG_REPO"
+          echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the packages out of the log repository
+        # A guard, not bookkeeping: the .deb files must reach the release as
+        # assets only. It sits before the commit on purpose, so a package that
+        # ever leaked into the checkout stops the job instead of entering the
+        # git history first and being noticed afterwards.
+        run: |
+          leaked="$(git -C "$RUNNER_TEMP/logrepo" status --porcelain --untracked-files=all \
+            | grep -E '\.deb$' || true)"
+          if [[ -n "$leaked" ]]; then
+            echo "::error::.deb files are present inside the log repository checkout; they must be release assets only"
+            printf '%s\n' "$leaked"
+            exit 1
+          fi
+          echo "No .deb files staged in the log repository"
+
+      - name: Commit and push to the log repository
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          cd "$RUNNER_TEMP/logrepo"
+          git config user.name 'zss-software[bot]'
+          git config user.email '363997165+zss-software[bot]@users.noreply.github.com'
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit: this run's logs are already archived"
+          else
+            git commit --quiet -m "logs: archive build logs for ${{ steps.stage.outputs.run_dir }}"
+            # Push with the App token supplied as an argument, not via a stored
+            # credential, so it never lands in .git/config.
+            git push --quiet \
+              "https://x-access-token:${TOKEN}@github.com/${LOG_REPO}.git" HEAD:main
+            echo "Pushed to $LOG_REPO main"
+          fi
+
+      - name: Publish the release for this run
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          # The checkout path is passed explicitly: the script cannot infer it
+          # from its own location, which resolves to this source repository.
+          # The packages come from the downloaded artifact directory, so the
+          # script uploads them as assets without touching the checkout. The
+          # directory is created when the download step found no artifact (every
+          # build in the run failed): the release is then still published for its
+          # logs instead of the job dying on a missing path.
+          mkdir -p "$RUNNER_TEMP/debs"
+          ./scripts/publish-log-release.sh \
+            "$LOG_REPO" "${{ steps.stage.outputs.run_dir }}" \
+            "$RUNNER_TEMP/logrepo" "$TOKEN" "$RUNNER_TEMP/debs"
