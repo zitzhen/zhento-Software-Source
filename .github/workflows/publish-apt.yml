@@ -2,6 +2,16 @@ name: Publish apt repository to R2
 
 on:
   workflow_dispatch:
+    inputs:
+      repositories:
+        description: >-
+          Optional. Comma-separated GitHub repository URLs to build, e.g.
+          https://github.com/zitzhen/patchsplit,https://github.com/zitzhen/calamares-settings-zhento
+          Every URL must already be listed in Software.list, otherwise nothing is
+          built. Leave empty to build every listed repository.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -21,15 +31,34 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.parse.outputs.packages }}
+      filtered: ${{ steps.parse.outputs.filtered }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Build the package matrix
+        # The optional `repositories` input narrows the matrix to a hand-typed
+        # subset of Software.list. The input is checked, not trusted: a URL that
+        # is not listed fails this step, so an unlisted (or mistyped) repository
+        # never reaches the build jobs.
         id: parse
+        env:
+          REPOSITORIES: ${{ inputs.repositories }}
         run: |
-          packages="$(./scripts/parse-software-list.sh Software.list)"
+          packages="$(./scripts/select-software.sh Software.list "$REPOSITORIES")"
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          # Whether this run is a partial rebuild is decided by comparing the
+          # selected matrix with the whole manifest, not by looking at the raw
+          # input: a value that selects every entry (or only separators) still
+          # publishes everything, and only a real subset needs the publish job to
+          # restore the packages it did not rebuild.
+          all_packages="$(./scripts/parse-software-list.sh Software.list)"
+          if [[ "$packages" == "$all_packages" ]]; then
+            echo "filtered=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "filtered=true" >> "$GITHUB_OUTPUT"
+            echo "Partial rebuild: publishing will keep the packages not rebuilt"
+          fi
           echo "Build matrix: $packages"
 
   build:
@@ -78,7 +107,10 @@ jobs:
 
   publish:
     name: Sign and publish to R2
-    needs: build
+    # prepare is listed explicitly, not just reached through build, so that
+    # needs.prepare.outputs.filtered is available here without relying on
+    # transitive needs.
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     env:
       APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID || '3B310141DFDBDE77A802C0627DFBD414F81DC0BB' }}
@@ -97,6 +129,38 @@ jobs:
         with:
           path: ${{ runner.temp }}/packages
           merge-multiple: true
+
+      - name: Restore the packages already published
+        # A run that rebuilds only a subset of the manifest must still publish an
+        # index that contains every package: publish-repo.sh regenerates Packages
+        # from the artifacts directory alone, so without this the packages that
+        # were not rebuilt would disappear from the index until the next full run.
+        # Only runs when the input filtered the matrix, so a full run keeps
+        # behaving exactly as before and never re-downloads anything.
+        if: needs.prepare.outputs.filtered == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is required}"
+          : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is required}"
+          : "${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}"
+          : "${R2_BUCKET:?R2_BUCKET is required}"
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          mkdir -p "$RUNNER_TEMP/published"
+          # Only the pool is downloaded: everything in the index comes from there,
+          # and the generated metadata is rebuilt from scratch by publish-repo.sh.
+          aws s3 sync "s3://${R2_BUCKET}/pool" "$RUNNER_TEMP/published/pool" \
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*' --include '*.deb'
+          # Fold the published .deb files into the artifacts directory so they are
+          # re-indexed alongside the packages this run rebuilt. The script keeps
+          # only the newest published version of each package and skips any
+          # package built by this run, so a rebuild still supersedes the old .deb.
+          ./scripts/merge-artifacts.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/published/pool"
 
       - name: Download build logs
         # Logs are staged into the repository tree below so that the root index

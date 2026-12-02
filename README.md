@@ -109,6 +109,34 @@ automatically.
 
 The repository signing key fingerprint is `3B310141DFDBDE77A802C0627DFBD414F81DC0BB`.
 
+## Building only selected repositories
+
+The **Publish apt repository to R2** workflow has an optional `repositories`
+input, so a maintainer can rebuild one or a few packages instead of the whole
+manifest. Leave it empty to build every entry.
+
+The input is a comma-separated list of repository URLs on a single line:
+
+```text
+https://github.com/zitzhen/patchsplit,https://github.com/zitzhen/calamares-settings-zhento
+```
+
+Rules enforced by `scripts/select-software.sh`:
+
+- Surrounding spaces are ignored, a trailing `.git` or `/` is normalized, and the
+  full-width comma `，` and the ideographic comma `、` are accepted, because the
+  field is typed by hand;
+- Every URL **must already be listed** in `Software.list`. A URL that is missing
+  from the manifest (or is not a GitHub repository URL at all) fails the
+  `prepare` job, so **no package is built** by that run;
+- The matrix follows the manifest order, and repeated URLs are selected once.
+
+Publishing is unaffected by the filter: the `publish` job downloads the
+previously published `.deb` files from the bucket and re-indexes them together
+with the packages just built, keeping only the newest version of each package and
+always preferring the freshly built one. A filtered run therefore never removes
+another package from the apt index. See `scripts/merge-artifacts.sh`.
+
 ## Adding a package
 
 1. Append a `https://github.com/<owner>/<repo>` URL to `Software.list`.
