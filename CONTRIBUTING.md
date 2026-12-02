@@ -153,6 +153,35 @@ The whole log layout has its own test suite:
 ./scripts/test-build-logs.sh
 ```
 
+The publish workflow also takes an optional `repositories` input: a
+comma-separated list of repository URLs that limits the run to those packages.
+Every URL must already be in `Software.list` — `scripts/select-software.sh` fails
+the run otherwise, and nothing is built. Leaving the input empty builds the whole
+manifest. The publish job re-indexes the packages already in the bucket alongside
+the ones just built (`scripts/merge-artifacts.sh`), so a filtered run never drops
+another package from the apt index. Validate a filter locally before triggering a
+run:
+
+```bash
+# Every listed entry (the empty input)
+./scripts/select-software.sh Software.list
+
+# A subset; mixed or full-width separators are accepted and normalized
+./scripts/select-software.sh Software.list \
+  "https://github.com/zitzhen/patchsplit, https://github.com/zitzhen/calamares-settings-zhento"
+
+# Unlisted URLs fail on purpose
+./scripts/select-software.sh Software.list https://github.com/not/listed
+```
+
+The filter and the artifact merge have their own test suite, which also asserts
+the workflow wiring (the `repositories` input reaching `select-software.sh`
+through the environment rather than being spliced into the script):
+
+```bash
+./scripts/test-repository-filter.sh
+```
+
 ## Commit and pull request guidelines
 
 - Keep each pull request focused on one logical change.
