@@ -75,6 +75,30 @@ https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
 - Logs are public and served with `Cache-Control: no-cache`. Never let a build
   print secrets (tokens, credentials) into them.
 
+### Mirror in the log repository
+
+Every publish also mirrors the same logs into
+[zitzhen/ZSS-build-History](https://github.com/zitzhen/ZSS-build-History), which
+uses the same `<date>-<run-id>/<owner>-<repo>.log` layout:
+
+- The README there is regenerated on every publish and carries an index of all
+  archived runs, newest first, linking each run's directory and release.
+- A release named after the run is created with the run's log files **and the
+  `.deb` packages this run built** attached as assets, so a run can be
+  downloaded without cloning. The packages are release assets only: they are
+  never committed, which keeps the git history free of binaries. Each release
+  starts as a draft, receives its assets, and is published last, because the
+  repository has immutable releases enabled and GitHub rejects asset uploads to
+  an already published release.
+- Only the packages built by the run itself are attached, matching how the logs
+  are archived. A run whose builds all failed still produces a release, just
+  with logs and no `.deb`.
+- Commits are made on `main` as `zss-software[bot]`.
+- Authentication uses a GitHub App installation token minted by
+  `scripts/github-app-token.sh` from the `APP_KEY` secret, so no long-lived
+  personal token is involved. The job runs alongside the R2 publication, so a
+  failure there never blocks an apt release.
+
 ## Browsing the repository
 
 `https://apt.zhento.zitzhen.cn` can be opened in a browser: the root and every
@@ -157,6 +181,7 @@ Add the following secrets and variables under **Settings -> Secrets and variable
 | `R2_BUCKET` | Name of the bucket bound to `apt.zhento.zitzhen.cn`. |
 | `APT_GPG_PRIVATE_KEY` | ASCII-armored private key `3B310141DFDBDE77A802C0627DFBD414F81DC0BB`, from `gpg --armor --export-secret-keys 3B310141DFDBDE77A802C0627DFBD414F81DC0BB`. |
 | `APT_GPG_PASSPHRASE` | Passphrase for the private key; leave empty if the key has no passphrase. |
+| `APP_KEY` | Private key of the GitHub App (`6025852`, installation `188263074`) used to push the build logs into `zitzhen/ZSS-build-History` and publish its releases. |
 
 ### Variables
 
