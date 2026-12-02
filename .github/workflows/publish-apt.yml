@@ -2,6 +2,16 @@ name: Publish apt repository to R2
 
 on:
   workflow_dispatch:
+    inputs:
+      repositories:
+        description: >-
+          Optional. Comma-separated GitHub repository URLs to build, e.g.
+          https://github.com/zitzhen/patchsplit,https://github.com/zitzhen/calamares-settings-zhento
+          Every URL must already be listed in Software.list, otherwise nothing is
+          built. Leave empty to build every listed repository.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -21,15 +31,34 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.parse.outputs.packages }}
+      filtered: ${{ steps.parse.outputs.filtered }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
       - name: Build the package matrix
+        # The optional `repositories` input narrows the matrix to a hand-typed
+        # subset of Software.list. The input is checked, not trusted: a URL that
+        # is not listed fails this step, so an unlisted (or mistyped) repository
+        # never reaches the build jobs.
         id: parse
+        env:
+          REPOSITORIES: ${{ inputs.repositories }}
         run: |
-          packages="$(./scripts/parse-software-list.sh Software.list)"
+          packages="$(./scripts/select-software.sh Software.list "$REPOSITORIES")"
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          # Whether this run is a partial rebuild is decided by comparing the
+          # selected matrix with the whole manifest, not by looking at the raw
+          # input: a value that selects every entry (or only separators) still
+          # publishes everything, and only a real subset needs the publish job to
+          # restore the packages it did not rebuild.
+          all_packages="$(./scripts/parse-software-list.sh Software.list)"
+          if [[ "$packages" == "$all_packages" ]]; then
+            echo "filtered=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "filtered=true" >> "$GITHUB_OUTPUT"
+            echo "Partial rebuild: publishing will keep the packages not rebuilt"
+          fi
           echo "Build matrix: $packages"
 
   build:
@@ -50,7 +79,13 @@ jobs:
           sudo apt-get install -y -qq devscripts equivs dpkg-dev
 
       - name: Build the binary package
-        run: ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs"
+        run: |
+          # The log name is derived by a script, not inline: GitHub expressions
+          # like ${{ matrix.url }} must never be spliced into shell parameter
+          # expansion, which fails with "bad substitution".
+          slug="$(./scripts/log-file-name.sh "${{ matrix.url }}")"
+          echo "Build log: $RUNNER_TEMP/logs/$slug"
+          ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" "$RUNNER_TEMP/logs/$slug"
 
       - name: Upload the binary package
         uses: actions/upload-artifact@v4
@@ -60,9 +95,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Upload the build log
+        # Runs even when the build failed, so a broken package still leaves a log.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/logs/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
   publish:
     name: Sign and publish to R2
-    needs: build
+    # prepare is listed explicitly, not just reached through build, so that
+    # needs.prepare.outputs.filtered is available here without relying on
+    # transitive needs.
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     env:
       APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID || '3B310141DFDBDE77A802C0627DFBD414F81DC0BB' }}
@@ -82,6 +130,68 @@ jobs:
           path: ${{ runner.temp }}/packages
           merge-multiple: true
 
+      - name: Restore the packages already published
+        # A run that rebuilds only a subset of the manifest must still publish an
+        # index that contains every package: publish-repo.sh regenerates Packages
+        # from the artifacts directory alone, so without this the packages that
+        # were not rebuilt would disappear from the index until the next full run.
+        # Only runs when the input filtered the matrix, so a full run keeps
+        # behaving exactly as before and never re-downloads anything.
+        if: needs.prepare.outputs.filtered == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is required}"
+          : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is required}"
+          : "${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}"
+          : "${R2_BUCKET:?R2_BUCKET is required}"
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          mkdir -p "$RUNNER_TEMP/published"
+          # Only the pool is downloaded: everything in the index comes from there,
+          # and the generated metadata is rebuilt from scratch by publish-repo.sh.
+          aws s3 sync "s3://${R2_BUCKET}/pool" "$RUNNER_TEMP/published/pool" \
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*' --include '*.deb'
+          # Fold the published .deb files into the artifacts directory so they are
+          # re-indexed alongside the packages this run rebuilt. The script keeps
+          # only the newest published version of each package and skips any
+          # package built by this run, so a rebuild still supersedes the old .deb.
+          ./scripts/merge-artifacts.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/published/pool"
+
+      - name: Download build logs
+        # Logs are staged into the repository tree below so that the root index
+        # lists log/. Generating the index before the logs exist is why log/
+        # would be missing from the root listing even though the files were
+        # published.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/logs
+          pattern: build-log-*
+          merge-multiple: true
+
+      - name: Stage build logs into the repository tree
+        # Must run before publish-repo.sh, which generates every index.html at the
+        # end by walking the staged tree.
+        #
+        # Each run gets its own /log/<date>-<run-id>/ directory so previous runs
+        # are kept instead of being overwritten by the next publish.
+        id: stage
+        run: |
+          mkdir -p "$RUNNER_TEMP/repo"
+          # The date is computed inside the script. Do not pass a timestamp in
+          # from here: the run-start timestamp looks like a github context field
+          # but is only available from the REST API, so GitHub substitutes an
+          # empty string.
+          run_dir="$(./scripts/log-run-dir.sh "${{ github.run_id }}")"
+          echo "Build log directory: /log/$run_dir/"
+          ./scripts/collect-logs.sh "$RUNNER_TEMP/logs" "$RUNNER_TEMP/repo" "$run_dir"
+          echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
+
       - name: Import the signing key
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
@@ -98,6 +208,45 @@ jobs:
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
         run: ./scripts/publish-repo.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/repo" "$APT_GPG_KEY_ID"
 
+      - name: Collect the run directories already in the bucket
+        # Each run archives into /log/<date>-<run-id>/. The staged tree only knows
+        # about the current run, so the existing run directories are listed from
+        # R2 and passed on, otherwise /log/ would only ever list the newest run.
+        id: runs
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is required}"
+          : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is required}"
+          : "${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}"
+          : "${R2_BUCKET:?R2_BUCKET is required}"
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          # Delimiter-based listing returns the run directories, not every log
+          # object, so the list stays small however many logs accumulate.
+          mapfile -t existing < <(
+            aws s3api list-objects-v2 \
+              --bucket "$R2_BUCKET" --prefix 'log/' --delimiter '/' \
+              --endpoint-url "$endpoint" --region auto \
+              --query 'CommonPrefixes[].Prefix' --output text 2>/dev/null \
+              | tr '\t' '\n' | sed -n 's|^log/\([^/]*\)/$|\1|p' | grep -v '^$' || true
+          )
+
+          run_dir="${{ steps.stage.outputs.run_dir }}"
+          printf '%s\n' "current=$run_dir" >&2
+          printf '  existing: %s\n' "${existing[*]:-none}" >&2
+
+          # Union of what is already published and this run, deduplicated.
+          printf '%s\n' "${existing[@]}" "$run_dir" \
+            | grep -v '^$' | sort -u > "$RUNNER_TEMP/run-dirs.txt"
+          echo "run_dirs<<EOF" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/run-dirs.txt" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
       - name: Sync the repository to Cloudflare R2
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -111,6 +260,179 @@ jobs:
           : "${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}"
           : "${R2_BUCKET:?R2_BUCKET is required}"
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          # Three passes, each with the content type the objects need. Everything
+          # else syncs first; the generated indexes and the build logs are held
+          # back because .log has no registered MIME type and would otherwise be
+          # served as application/octet-stream and download instead of render.
           aws s3 sync "$RUNNER_TEMP/repo" "s3://${R2_BUCKET}" \
-            --endpoint-url "$endpoint" --region auto --no-progress
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*index.html' --exclude 'log/**'
+
+          # Upload the generated directory indexes separately so they get an
+          # explicit MIME type; browsers then render them instead of downloading
+          # the file, and a short max-age keeps listings fresh.
+          aws s3 sync "$RUNNER_TEMP/repo" "s3://${R2_BUCKET}" \
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*' --include '*index.html' \
+            --content-type 'text/html; charset=utf-8' \
+            --cache-control 'no-cache, max-age=60'
+
+          # Build logs, plain text, uncached so a re-publish shows up immediately.
+          # The source root is log/ itself rather than a repo-wide include: a
+          # repo-wide 'log/**' include would also match log/<run>/index.html and
+          # overwrite the text/html type the pass above just set. No --delete, so
+          # the directories of previous runs are kept.
+          if [[ -d "$RUNNER_TEMP/repo/log" ]]; then
+            aws s3 sync "$RUNNER_TEMP/repo/log" "s3://${R2_BUCKET}/log" \
+              --endpoint-url "$endpoint" --region auto --no-progress \
+              --exclude '*index.html' \
+              --content-type 'text/plain; charset=utf-8' \
+              --cache-control 'no-cache, max-age=60'
+          fi
+
+          # Rebuild /log/index.html from every run directory in the bucket, so the
+          # listing points at archive directories instead of the current run's
+          # files and keeps every older run visible.
+          readarray -t run_dirs <<< "${{ steps.runs.outputs.run_dirs }}"
+          ./scripts/stage-log-index.sh "$RUNNER_TEMP/logindex" "${run_dirs[@]}"
+          aws s3 sync "$RUNNER_TEMP/logindex" "s3://${R2_BUCKET}/log" \
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --content-type 'text/html; charset=utf-8' \
+            --cache-control 'no-cache, max-age=60'
+
           echo "Repository published to $APT_REPO_URL"
+
+  publish-log-repo:
+    name: Mirror build logs to the log repository
+    # Archives the same logs into a dedicated repository as plain directories, one
+    # per run, and publishes a release named after the run with the log files and
+    # the .deb packages built by this run as assets. The packages are release
+    # assets only and are never committed to the log repository, so the git
+    # history stays text-only while the binaries remain downloadable.
+    # It runs alongside the R2 publication: a failure here must not block the apt
+    # repository from being updated.
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      LOG_REPO: zitzhen/ZSS-build-History
+      SOURCE_REPO: ${{ github.repository }}
+      APT_REPO_URL: ${{ vars.APT_REPO_URL || 'https://apt.zhento.zitzhen.cn' }}
+      APP_ID: '6025852'
+      APP_INSTALLATION_ID: '188263074'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # Do not leave the default GITHUB_TOKEN in .git/config: the push below
+          # must use the App token, and a persisted credential helper would
+          # otherwise take precedence and push with the wrong identity.
+          persist-credentials: false
+
+      - name: Download build logs
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/logs
+          pattern: build-log-*
+          merge-multiple: true
+
+      - name: Download the built packages
+        # Only this run's packages are attached, matching the rules for the logs:
+        # a partial rebuild publishes the packages it rebuilt, not the ones it
+        # left alone in the bucket. continue-on-error keeps a failed build from
+        # also costing the run its logs; the release then simply has no .deb.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/debs
+          pattern: package-*
+          merge-multiple: true
+
+      - name: Mint a GitHub App token
+        id: token
+        env:
+          APP_KEY: ${{ secrets.APP_KEY }}
+        # A token with no installation scope cannot push either, so the minting
+        # is gated on the secret being present: without it the job says what is
+        # missing instead of failing inside the API call.
+        run: |
+          : "${APP_KEY:?the APP_KEY secret is required}"
+          token="$(./scripts/github-app-token.sh "$APP_ID" "$APP_INSTALLATION_ID")"
+          # Never echo the token; mask it so an incidental log line cannot leak it.
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the log repository
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          # The App token authenticates the push; the default GITHUB_TOKEN can
+          # only write to this repository, not to the log repository.
+          git clone --quiet \
+            "https://x-access-token:${TOKEN}@github.com/${LOG_REPO}.git" \
+            "$RUNNER_TEMP/logrepo"
+          # Drop the token from the remote URL so it cannot leak from .git/config
+          # or be captured by git output later in the job.
+          git -C "$RUNNER_TEMP/logrepo" remote set-url origin \
+            "https://github.com/${LOG_REPO}.git"
+
+      - name: Stage the run's logs and rebuild the index
+        id: stage
+        run: |
+          # The date comes from the script itself; see the staging step above.
+          run_dir="$(./scripts/log-run-dir.sh "${{ github.run_id }}")"
+          echo "Run directory: $run_dir"
+          ./scripts/stage-log-repo.sh "$RUNNER_TEMP/logrepo" "$RUNNER_TEMP/logs" "$run_dir"
+          ./scripts/render-log-readme.sh "$RUNNER_TEMP/logrepo" "$LOG_REPO"
+          echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the packages out of the log repository
+        # A guard, not bookkeeping: the .deb files must reach the release as
+        # assets only. It sits before the commit on purpose, so a package that
+        # ever leaked into the checkout stops the job instead of entering the
+        # git history first and being noticed afterwards.
+        run: |
+          leaked="$(git -C "$RUNNER_TEMP/logrepo" status --porcelain --untracked-files=all \
+            | grep -E '\.deb$' || true)"
+          if [[ -n "$leaked" ]]; then
+            echo "::error::.deb files are present inside the log repository checkout; they must be release assets only"
+            printf '%s\n' "$leaked"
+            exit 1
+          fi
+          echo "No .deb files staged in the log repository"
+
+      - name: Commit and push to the log repository
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          cd "$RUNNER_TEMP/logrepo"
+          git config user.name 'zss-software[bot]'
+          git config user.email '363997165+zss-software[bot]@users.noreply.github.com'
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit: this run's logs are already archived"
+          else
+            git commit --quiet -m "logs: archive build logs for ${{ steps.stage.outputs.run_dir }}"
+            # Push with the App token supplied as an argument, not via a stored
+            # credential, so it never lands in .git/config.
+            git push --quiet \
+              "https://x-access-token:${TOKEN}@github.com/${LOG_REPO}.git" HEAD:main
+            echo "Pushed to $LOG_REPO main"
+          fi
+
+      - name: Publish the release for this run
+        env:
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          # The checkout path is passed explicitly: the script cannot infer it
+          # from its own location, which resolves to this source repository.
+          # The packages come from the downloaded artifact directory, so the
+          # script uploads them as assets without touching the checkout. The
+          # directory is created when the download step found no artifact (every
+          # build in the run failed): the release is then still published for its
+          # logs instead of the job dying on a missing path.
+          mkdir -p "$RUNNER_TEMP/debs"
+          ./scripts/publish-log-release.sh \
+            "$LOG_REPO" "${{ steps.stage.outputs.run_dir }}" \
+            "$RUNNER_TEMP/logrepo" "$TOKEN" "$RUNNER_TEMP/debs"

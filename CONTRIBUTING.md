@@ -94,9 +94,134 @@ Check shell syntax for any script you modify:
 bash -n scripts/*.sh .githooks/*
 ```
 
+Scripts that install an `EXIT` trap must not let the trap's own status leak into
+the script's exit code: a trap that ends on a failing test (for example
+`[[ -n "$dir" ]] && rm -rf "$dir"`) replaces the status the script was reporting,
+so a successful run can exit 1. End cleanup traps with `return 0`, and cover both
+the success and the failure path:
+
+```bash
+./scripts/test-build-deb-exit-status.sh
+```
+
 To test publishing metadata end to end you need a signing key available to GPG;
 `scripts/publish-repo.sh` expects an artifacts directory, an output directory,
 and a key ID. Do not export or commit the repository's private signing key.
+
+`scripts/publish-repo.sh` calls `scripts/generate-index.sh` at the end, which
+walks the staged tree and writes one `index.html` per directory. It only needs
+Bash and the ordinary coreutils (`find`, `sort`, `date`), so you can exercise it
+against any directory without packaging anything:
+
+```bash
+scripts/generate-index.sh /path/to/staged/repo
+```
+
+If you change how the published tree is synced, keep the `index.html` files on a
+separate `aws s3 sync` pass: they must be uploaded with an explicit `text/html`
+content type, otherwise R2 serves them as `application/octet-stream` and the
+browser downloads them instead of rendering the listing. For the same reason the
+build logs (`log/**`) are excluded from the general pass and uploaded separately
+as `text/plain`.
+
+Build logs are optional but expected in CI. `scripts/build-deb.sh` accepts a
+third argument, a log path, and mirrors the whole build into it:
+
+```bash
+./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log
+```
+
+The publish workflow collects those logs with `scripts/collect-logs.sh` into a
+per-run directory, so they are published at
+`https://apt.zhento.zitzhen.cn/log/<date>-<run-id>/<owner>-<repo>.log`. The
+directory name comes from `scripts/log-run-dir.sh`, and each run keeps its own
+copy rather than overwriting the previous one. That step runs even when a build
+fails, which is why the log is worth writing: it is the artifact that explains a
+broken package after the Actions run has expired.
+
+Treat logs as public content: never echo secrets, tokens, or credentials into a
+build.
+
+`scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run
+directory present in the bucket, so older runs stay browsable after a new publish
+adds another one. The sync never passes `--delete`, so pruning old runs is a
+manual decision.
+
+The whole log layout has its own test suite:
+
+```bash
+./scripts/test-build-logs.sh
+```
+
+The same logs are mirrored into `zitzhen/ZSS-build-History` by the
+`publish-log-repo` job: `scripts/stage-log-repo.sh` adds the run directory,
+`scripts/render-log-readme.sh` rebuilds that repository's README index, and
+`scripts/publish-log-release.sh` publishes a release named after the run with the
+log files and the run's `.deb` packages as assets. Commits are attributed to
+`zss-software[bot]` and pushed straight to `main`.
+
+The packages are release assets only and are never committed to the log
+repository: `publish-log-release.sh` takes the downloaded `package-*` artifacts
+as an optional fifth argument and uploads the `.deb` files straight from that
+directory, so no binary enters the git history. Do not "fix" this by copying the
+packages into the checkout — the job fails on purpose if a `.deb` shows up there.
+
+Authentication comes from a GitHub App, not a personal access token. The app id
+and installation id are set in the workflow, and the private key is the `APP_KEY`
+secret, read only by `scripts/github-app-token.sh`. The token it mints is masked
+in the logs and never written to `.git/config`. Keep it that way: do not replace
+this with a long-lived token, and do not commit a key or a token.
+
+```bash
+./scripts/test-log-release.sh
+```
+
+If you change a `run:` block in a workflow, exercise it locally before pushing.
+GitHub substitutes `${{ ... }}` expressions and then hands the result to bash, so
+an expression that looks like shell syntax can compile in the YAML and still fail
+at run time — a `${matrix.url#...}` written inline once broke every build with
+`bad substitution`. `scripts/test-workflow-build-step.sh` extracts the build step
+from the workflow and runs it under bash for a given matrix URL:
+
+```bash
+./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
+  https://github.com/zitzhen/patchsplit
+```
+
+The **Script checks** workflow runs that for every `Software.list` entry, along
+with `bash -n` over every script and every workflow `run:` block, the four test
+suites above, and a check that the workflows only reference real `github.*`
+context fields. A mistake here therefore fails the pull request instead of the
+next publish.
+
+The publish workflow also takes an optional `repositories` input: a
+comma-separated list of repository URLs that limits the run to those packages.
+Every URL must already be in `Software.list` — `scripts/select-software.sh` fails
+the run otherwise, and nothing is built. Leaving the input empty builds the whole
+manifest. The publish job re-indexes the packages already in the bucket alongside
+the ones just built (`scripts/merge-artifacts.sh`), so a filtered run never drops
+another package from the apt index. Validate a filter locally before triggering a
+run:
+
+```bash
+# Every listed entry (the empty input)
+./scripts/select-software.sh Software.list
+
+# A subset; mixed or full-width separators are accepted and normalized
+./scripts/select-software.sh Software.list \
+  "https://github.com/zitzhen/patchsplit, https://github.com/zitzhen/calamares-settings-zhento"
+
+# Unlisted URLs fail on purpose
+./scripts/select-software.sh Software.list https://github.com/not/listed
+```
+
+The filter and the artifact merge have their own test suite, which also asserts
+the workflow wiring (the `repositories` input reaching `select-software.sh`
+through the environment rather than being spliced into the script):
+
+```bash
+./scripts/test-repository-filter.sh
+```
 
 ## Commit and pull request guidelines
 
