@@ -27,11 +27,13 @@ The repository URL changed from `https://apt.zitzhen.cn` to
 1. `scripts/parse-software-list.sh` reads `Software.list`, validates and de-duplicates entries.
 2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`.
 3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates `Packages`, `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
-4. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
+4. `scripts/generate-index.sh` writes a browsable `index.html` into the repository root and every subdirectory.
+5. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
 
 The published layout uses suite `stable`, component `main`, and architecture `amd64`:
 
 ```text
+index.html
 dists/stable/InRelease
 dists/stable/Release
 dists/stable/Release.gpg
@@ -40,6 +42,20 @@ dists/stable/main/binary-amd64/Packages.gz
 pool/main/<p>/<package>/<package>_<version>_amd64.deb
 apt-key.asc
 apt-key.gpg
+```
+
+## Browsing the repository
+
+`https://apt.zhento.zitzhen.cn` can be opened in a browser: the root and every
+subdirectory (`pool/`, `dists/stable/`, ...) carry a generated `index.html` that
+lists files and folders with sizes and modification times, like an Apache
+directory listing. The indexes are uploaded with an explicit `text/html` content
+type and a short `max-age`, so browsers render them instead of downloading them.
+
+Generate them locally against any staged tree:
+
+```bash
+scripts/generate-index.sh /path/to/staged/repo
 ```
 
 ## Using the repository
