@@ -2,13 +2,46 @@
 # Build an amd64 binary package from an upstream repository with debian/ metadata.
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-  echo "Usage: build-deb.sh <upstream-url> <output-dir>" >&2
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+  echo "Usage: build-deb.sh <upstream-url> <output-dir> [log-file]" >&2
+  echo "  log-file  optional; the whole build output is copied into this file" >&2
   exit 1
 fi
 
 upstream_url="$1"
 output_dir="$2"
+log_file="${3:-}"
+
+# With a log file, re-run this script without one and mirror everything it
+# prints into the log. Re-executing rather than restructuring the build leaves
+# the no-log path exactly as it was.
+if [[ -n "$log_file" ]]; then
+  mkdir -p "$(dirname -- "$log_file")"
+  {
+    printf 'zhento-Software-Source build log\n'
+    printf 'upstream : %s\n' "$upstream_url"
+    printf 'started  : %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+    printf 'host     : %s\n' "$(uname -srm 2>/dev/null || printf 'unknown')"
+    printf 'runner   : %s\n' "${RUNNER_OS:-local}${RUNNER_ARCH:+/${RUNNER_ARCH}}"
+    printf 'commit   : %s\n' "${GITHUB_SHA:-unknown}"
+    printf 'run      : %s\n' "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-zitzhen/zhento-Software-Source}/actions/runs/${GITHUB_RUN_ID:-0}"
+    printf '%s\n' '--------------------------------------------------------------------------'
+  } >"$log_file"
+
+  # A pipeline hides the build's own status, so it is read back from PIPESTATUS
+  # instead of from the tee that writes the log.
+  set +e
+  bash "${BASH_SOURCE[0]}" "$upstream_url" "$output_dir" 2>&1 | tee -a "$log_file"
+  status="${PIPESTATUS[0]}"
+  set -e
+
+  {
+    printf '%s\n' '--------------------------------------------------------------------------'
+    printf 'finished : %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+    printf 'exit     : %s\n' "$status"
+  } >>"$log_file"
+  exit "$status"
+fi
 arch_suffix="amd64"
 work_dir=""
 
