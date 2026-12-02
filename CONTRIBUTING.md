@@ -1,10 +1,11 @@
 # Contributing to zhento-Software-Source
 
 Thanks for your interest in improving this project. This repository is the source
-of truth for the apt repository published at `https://apt.zitzhen.cn`. It lists
-upstream GitHub projects in `Software.list`; a manually triggered GitHub Actions
-workflow builds `amd64` `.deb` packages from them, signs the apt indexes, and
-syncs everything to Cloudflare R2.
+of truth for the apt repository published at
+`https://apt.zhento.zitzhen.cn`. It lists upstream GitHub projects in
+`Software.list`; a manually triggered GitHub Actions workflow builds `amd64`
+`.deb` packages from them, signs the apt indexes, and syncs everything to
+Cloudflare R2.
 
 Contributions are welcome: adding packages, improving the build/publish scripts,
 fixing documentation, and reporting issues are all useful. This guide explains
