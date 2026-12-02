@@ -27,8 +27,9 @@ The repository URL changed from `https://apt.zitzhen.cn` to
 1. `scripts/parse-software-list.sh` reads `Software.list`, validates and de-duplicates entries.
 2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`.
 3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates `Packages`, `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
-4. `scripts/generate-index.sh` writes a browsable `index.html` into the repository root and every subdirectory.
-5. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
+4. `scripts/collect-logs.sh` stages each package's build log into `/log/<date>-<run-id>/`, and `scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run directory already in the bucket.
+5. `scripts/generate-index.sh` writes a browsable `index.html` into the repository root and every subdirectory.
+6. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
 
 The published layout uses suite `stable`, component `main`, and architecture `amd64`:
 
@@ -40,9 +41,39 @@ dists/stable/Release.gpg
 dists/stable/main/binary-amd64/Packages
 dists/stable/main/binary-amd64/Packages.gz
 pool/main/<p>/<package>/<package>_<version>_amd64.deb
+log/<date>-<run-id>/<owner>-<repo>.log
 apt-key.asc
 apt-key.gpg
 ```
+
+## Build logs
+
+Every publish run archives the build log of each package into its own directory,
+so past runs are kept instead of being overwritten:
+
+```text
+https://apt.zhento.zitzhen.cn/log/                                  # every run
+https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/           # one run
+https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
+```
+
+- The run directory is `<date>-<run-id>`: the current UTC date plus the numeric
+  run id, produced by `scripts/log-run-dir.sh`. The date is read from the clock
+  inside the script rather than passed in from the workflow, because a timestamp
+  taken from an unknown `github` context field is silently substituted with an
+  empty string.
+- Inside a run directory the file name is `<owner>-<repo>.log`, derived from the
+  `Software.list` URL (`https://github.com/zitzhen/patchsplit` ->
+  `zitzhen-patchsplit.log`).
+- Each log starts with the upstream URL, start time, runner and commit, and ends
+  with the finish time and the build's exit status, so a failed build is
+  diagnosable without opening the Actions run.
+- The log is uploaded even when the build failed (`if: always()`), which is when
+  it matters most.
+- Nothing is deleted from `/log/`: the sync runs without `--delete`, so
+  archiving a new run never removes an old one.
+- Logs are public and served with `Cache-Control: no-cache`. Never let a build
+  print secrets (tokens, credentials) into them.
 
 ## Browsing the repository
 

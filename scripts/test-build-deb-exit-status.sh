@@ -127,6 +127,51 @@ if grep -qi 'unbound variable' "$out_dir/clone.out"; then
   fail=1
 fi
 
+echo "--- a log file must record the build and its status"
+mkdir -p "$out_dir/log-debs"
+cat >"$stub_dir/git" <<'EOF'
+#!/usr/bin/env bash
+dest="${!#}"; mkdir -p "$dest/debian"; exit 0
+EOF
+chmod +x "$stub_dir/git"
+set +e
+PATH="$stub_dir:$PATH" bash "$script" \
+  "https://github.com/zitzhen/patchsplit" "$out_dir/log-debs" "$out_dir/success.log" \
+  >/dev/null 2>&1
+status=$?
+set -e
+if (( status != 0 )); then
+  echo "FAIL: a logged build exited $status, expected 0" >&2
+  fail=1
+fi
+if ! grep -q '^exit     : 0$' "$out_dir/success.log" 2>/dev/null; then
+  echo "FAIL: the log does not record 'exit     : 0'" >&2
+  fail=1
+fi
+if ! grep -q '^upstream : https://github.com/zitzhen/patchsplit$' "$out_dir/success.log" 2>/dev/null; then
+  echo "FAIL: the log does not name the upstream repository" >&2
+  fail=1
+fi
+
+echo "--- a failing build must still leave a log that says why"
+set +e
+bash "$script" "https://example.com/not-github" "$out_dir/log-fail-debs" \
+  "$out_dir/failure.log" >/dev/null 2>&1
+status=$?
+set -e
+if (( status != 1 )); then
+  echo "FAIL: a logged invalid URL exited $status, expected 1" >&2
+  fail=1
+fi
+if ! grep -q '^exit     : 1$' "$out_dir/failure.log" 2>/dev/null; then
+  echo "FAIL: the failure log does not record 'exit     : 1'" >&2
+  fail=1
+fi
+if grep -qi 'unbound variable' "$out_dir/failure.log"; then
+  echo "FAIL: the logged build aborted with 'unbound variable'" >&2
+  fail=1
+fi
+
 echo "--- the cleanup trap must not leak a scratch directory"
 cat >"$stub_dir/git" <<'EOF'
 #!/usr/bin/env bash
