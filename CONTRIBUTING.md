@@ -153,6 +153,29 @@ The whole log layout has its own test suite:
 ./scripts/test-build-logs.sh
 ```
 
+The same logs are mirrored into `zitzhen/ZSS-build-History` by the
+`publish-log-repo` job: `scripts/stage-log-repo.sh` adds the run directory,
+`scripts/render-log-readme.sh` rebuilds that repository's README index, and
+`scripts/publish-log-release.sh` publishes a release named after the run with the
+log files and the run's `.deb` packages as assets. Commits are attributed to
+`zss-software[bot]` and pushed straight to `main`.
+
+The packages are release assets only and are never committed to the log
+repository: `publish-log-release.sh` takes the downloaded `package-*` artifacts
+as an optional fifth argument and uploads the `.deb` files straight from that
+directory, so no binary enters the git history. Do not "fix" this by copying the
+packages into the checkout — the job fails on purpose if a `.deb` shows up there.
+
+Authentication comes from a GitHub App, not a personal access token. The app id
+and installation id are set in the workflow, and the private key is the `APP_KEY`
+secret, read only by `scripts/github-app-token.sh`. The token it mints is masked
+in the logs and never written to `.git/config`. Keep it that way: do not replace
+this with a long-lived token, and do not commit a key or a token.
+
+```bash
+./scripts/test-log-release.sh
+```
+
 The publish workflow also takes an optional `repositories` input: a
 comma-separated list of repository URLs that limits the run to those packages.
 Every URL must already be in `Software.list` — `scripts/select-software.sh` fails
