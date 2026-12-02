@@ -111,6 +111,20 @@ jobs:
           : "${R2_ACCOUNT_ID:?R2_ACCOUNT_ID is required}"
           : "${R2_BUCKET:?R2_BUCKET is required}"
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          # Two passes, each with the content type the objects need. Everything
+          # else syncs first; the generated indexes are held back because they
+          # need a text/html content type to render in a browser.
           aws s3 sync "$RUNNER_TEMP/repo" "s3://${R2_BUCKET}" \
-            --endpoint-url "$endpoint" --region auto --no-progress
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*index.html'
+
+          # Upload the generated directory indexes separately so they get an
+          # explicit MIME type; browsers then render them instead of downloading
+          # the file, and a short max-age keeps listings fresh.
+          aws s3 sync "$RUNNER_TEMP/repo" "s3://${R2_BUCKET}" \
+            --endpoint-url "$endpoint" --region auto --no-progress \
+            --exclude '*' --include '*index.html' \
+            --content-type 'text/html; charset=utf-8' \
+            --cache-control 'no-cache, max-age=60'
+
           echo "Repository published to $APT_REPO_URL"

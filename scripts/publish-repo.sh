@@ -93,4 +93,9 @@ echo "Exporting the public key" >&2
 gpg --batch --yes --armor --export "$gpg_key_id" > "$publish_root/apt-key.asc"
 gpg --batch --yes --dearmor --output "$publish_root/apt-key.gpg" "$publish_root/apt-key.asc"
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+echo "Generating browsable directory indexes" >&2
+"$script_dir/generate-index.sh" "$publish_root" \
+  "zhento-Software-Source · Generated $(date -u '+%Y-%m-%d %H:%M UTC')"
+
 echo "Repository staged at $publish_root" >&2

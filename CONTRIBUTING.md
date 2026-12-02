@@ -98,6 +98,20 @@ To test publishing metadata end to end you need a signing key available to GPG;
 `scripts/publish-repo.sh` expects an artifacts directory, an output directory,
 and a key ID. Do not export or commit the repository's private signing key.
 
+`scripts/publish-repo.sh` calls `scripts/generate-index.sh` at the end, which
+walks the staged tree and writes one `index.html` per directory. It only needs
+Bash and the ordinary coreutils (`find`, `sort`, `date`), so you can exercise it
+against any directory without packaging anything:
+
+```bash
+scripts/generate-index.sh /path/to/staged/repo
+```
+
+If you change how the published tree is synced, keep the `index.html` files on a
+separate `aws s3 sync` pass: they must be uploaded with an explicit `text/html`
+content type, otherwise R2 serves them as `application/octet-stream` and the
+browser downloads them instead of rendering the listing.
+
 ## Commit and pull request guidelines
 
 - Keep each pull request focused on one logical change.
