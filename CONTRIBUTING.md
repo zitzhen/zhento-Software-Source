@@ -120,7 +120,38 @@ scripts/generate-index.sh /path/to/staged/repo
 If you change how the published tree is synced, keep the `index.html` files on a
 separate `aws s3 sync` pass: they must be uploaded with an explicit `text/html`
 content type, otherwise R2 serves them as `application/octet-stream` and the
-browser downloads them instead of rendering the listing.
+browser downloads them instead of rendering the listing. For the same reason the
+build logs (`log/**`) are excluded from the general pass and uploaded separately
+as `text/plain`.
+
+Build logs are optional but expected in CI. `scripts/build-deb.sh` accepts a
+third argument, a log path, and mirrors the whole build into it:
+
+```bash
+./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log
+```
+
+The publish workflow collects those logs with `scripts/collect-logs.sh` into a
+per-run directory, so they are published at
+`https://apt.zhento.zitzhen.cn/log/<date>-<run-id>/<owner>-<repo>.log`. The
+directory name comes from `scripts/log-run-dir.sh`, and each run keeps its own
+copy rather than overwriting the previous one. That step runs even when a build
+fails, which is why the log is worth writing: it is the artifact that explains a
+broken package after the Actions run has expired.
+
+Treat logs as public content: never echo secrets, tokens, or credentials into a
+build.
+
+`scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run
+directory present in the bucket, so older runs stay browsable after a new publish
+adds another one. The sync never passes `--delete`, so pruning old runs is a
+manual decision.
+
+The whole log layout has its own test suite:
+
+```bash
+./scripts/test-build-logs.sh
+```
 
 ## Commit and pull request guidelines
 
