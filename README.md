@@ -1,13 +1,26 @@
 # zhento-Software-Source
 
 Debian/Ubuntu apt repository hosted on Cloudflare R2 and served at
-`https://apt.zitzhen.cn`.
+`https://apt.zhento.zitzhen.cn`.
 
 This repository is the source of truth for that apt repository. `Software.list`
 at the root lists upstream GitHub projects. A manually triggered GitHub Actions
 workflow clones every listed project, builds an `amd64` `.deb` package from its
 `debian/` directory, generates the apt indexes, signs them with a dedicated GPG
-key, and syncs the result to the R2 bucket behind `apt.zitzhen.cn`.
+key, and syncs the result to the R2 bucket behind `apt.zhento.zitzhen.cn`.
+
+## Migration notice
+
+The repository URL changed from `https://apt.zitzhen.cn` to
+`https://apt.zhento.zitzhen.cn`.
+
+- `https://apt.zitzhen.cn` will be **retired**; update your apt sources before
+  it goes away.
+- There is **no 301 redirect**. The old hostname keeps serving only until it is
+  retired, so a `sources.list` entry pointing at `apt.zitzhen.cn` will simply
+  start failing instead of being forwarded.
+- The `apt.zitzhen.cn` hostname will be handed over to
+  [ZGS](https://github.com/zitzhen/zgs).
 
 ## How it works
 
@@ -32,14 +45,20 @@ apt-key.gpg
 ## Using the repository
 
 ```bash
-curl -fsSL https://apt.zitzhen.cn/apt-key.asc \
+curl -fsSL https://apt.zhento.zitzhen.cn/apt-key.asc \
   | sudo gpg --dearmor -o /usr/share/keyrings/zhento-apt.gpg
 
-echo "deb [signed-by=/usr/share/keyrings/zhento-apt.gpg arch=amd64] https://apt.zitzhen.cn stable main" \
+echo "deb [signed-by=/usr/share/keyrings/zhento-apt.gpg arch=amd64] https://apt.zhento.zitzhen.cn stable main" \
   | sudo tee /etc/apt/sources.list.d/zhento.list
 
 sudo apt update
 ```
+
+Existing installations still pointing at `https://apt.zitzhen.cn` should replace
+that hostname with `https://apt.zhento.zitzhen.cn` in
+`/etc/apt/sources.list.d/zhento.list` (or wherever the entry lives) and run
+`sudo apt update` again. There is no redirect, so nothing is forwarded
+automatically.
 
 The repository signing key fingerprint is `3B310141DFDBDE77A802C0627DFBD414F81DC0BB`.
 
@@ -60,7 +79,7 @@ Add the following secrets and variables under **Settings -> Secrets and variable
 | `R2_ACCOUNT_ID` | Cloudflare account ID used to derive the S3 endpoint. |
 | `R2_ACCESS_KEY_ID` | Access Key ID of the R2 API token. |
 | `R2_SECRET_ACCESS_KEY` | Secret Access Key of the R2 API token. |
-| `R2_BUCKET` | Name of the bucket bound to `apt.zitzhen.cn`. |
+| `R2_BUCKET` | Name of the bucket bound to `apt.zhento.zitzhen.cn`. |
 | `APT_GPG_PRIVATE_KEY` | ASCII-armored private key `3B310141DFDBDE77A802C0627DFBD414F81DC0BB`, from `gpg --armor --export-secret-keys 3B310141DFDBDE77A802C0627DFBD414F81DC0BB`. |
 | `APT_GPG_PASSPHRASE` | Passphrase for the private key; leave empty if the key has no passphrase. |
 
@@ -69,7 +88,7 @@ Add the following secrets and variables under **Settings -> Secrets and variable
 | Name | Description |
 | --- | --- |
 | `APT_GPG_KEY_ID` | Signing key fingerprint, `3B310141DFDBDE77A802C0627DFBD414F81DC0BB`. |
-| `APT_REPO_URL` | Public repository URL, `https://apt.zitzhen.cn`, used in workflow logs. |
+| `APT_REPO_URL` | Public repository URL, `https://apt.zhento.zitzhen.cn`, used in workflow logs. |
 
 The S3 endpoint is derived as `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`.
 
