@@ -94,6 +94,16 @@ Check shell syntax for any script you modify:
 bash -n scripts/*.sh .githooks/*
 ```
 
+Scripts that install an `EXIT` trap must not let the trap's own status leak into
+the script's exit code: a trap that ends on a failing test (for example
+`[[ -n "$dir" ]] && rm -rf "$dir"`) replaces the status the script was reporting,
+so a successful run can exit 1. End cleanup traps with `return 0`, and cover both
+the success and the failure path:
+
+```bash
+./scripts/test-build-deb-exit-status.sh
+```
+
 To test publishing metadata end to end you need a signing key available to GPG;
 `scripts/publish-repo.sh` expects an artifacts directory, an output directory,
 and a key ID. Do not export or commit the repository's private signing key.
