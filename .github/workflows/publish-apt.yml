@@ -85,7 +85,11 @@ jobs:
           # expansion, which fails with "bad substitution".
           slug="$(./scripts/log-file-name.sh "${{ matrix.url }}")"
           echo "Build log: $RUNNER_TEMP/logs/$slug"
-          ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" "$RUNNER_TEMP/logs/$slug"
+          # The ref spec comes from the manifest fragment (#tag=, #latest-tag,
+          # #branch=) and is passed as an argument, not through the environment:
+          # an empty value must stay distinguishable from an unset one.
+          ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" \
+            "$RUNNER_TEMP/logs/$slug" "${{ matrix.ref }}"
 
       - name: Upload the binary package
         uses: actions/upload-artifact@v4

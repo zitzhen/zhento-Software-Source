@@ -25,7 +25,7 @@ The repository URL changed from `https://apt.zitzhen.cn` to
 ## How it works
 
 1. `scripts/parse-software-list.sh` reads `Software.list`, validates and de-duplicates entries.
-2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`.
+2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`. An entry may pin what is built with a `#` fragment (`#tag=`, `#latest-tag`, `#branch=`); without one the upstream default branch is built. See [Pinning an upstream ref](#pinning-an-upstream-ref).
 3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates `Packages`, `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
 4. `scripts/collect-logs.sh` stages each package's build log into `/log/<date>-<run-id>/`, and `scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run directory already in the bucket.
 5. `scripts/generate-index.sh` writes a browsable `index.html` into the repository root and every subdirectory.
@@ -65,9 +65,11 @@ https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
 - Inside a run directory the file name is `<owner>-<repo>.log`, derived from the
   `Software.list` URL (`https://github.com/zitzhen/patchsplit` ->
   `zitzhen-patchsplit.log`).
-- Each log starts with the upstream URL, start time, runner and commit, and ends
-  with the finish time and the build's exit status, so a failed build is
-  diagnosable without opening the Actions run.
+- Each log starts with the upstream URL, the requested ref, start time, runner
+  and the workflow commit, and ends with the commit that was actually packaged
+  (`source`), the finish time and the build's exit status, so a failed build is
+  diagnosable without opening the Actions run. The `run` line links straight
+  back to the workflow run that produced it.
 - The log is uploaded even when the build failed (`if: always()`), which is when
   it matters most.
 - Nothing is deleted from `/log/`: the sync runs without `--delete`, so
@@ -167,6 +169,49 @@ another package from the apt index. See `scripts/merge-artifacts.sh`.
 2. Make sure the upstream repository contains a `debian/` directory.
 3. Run the **Publish apt repository to R2** workflow manually from the Actions tab.
 
+Manifest rules (enforced by `scripts/parse-software-list.sh`):
+
+- One HTTPS GitHub repository URL per line, e.g.
+  `https://github.com/zitzhen/patchsplit`;
+- A trailing `.git` or `/` is accepted and normalized;
+- An optional `#` fragment pins what is built instead of following the default
+  branch: `#tag=v1.5.1`, `#latest-tag` or `#branch=dev` (see
+  [Pinning an upstream ref](#pinning-an-upstream-ref));
+- Blank lines and lines starting with `#` are ignored; an inline `#` preceded by
+  whitespace starts a comment, while a `#` attached to the URL is the fragment;
+- Duplicate URLs are ignored (a warning is printed); the same URL with two
+  different fragments is an error, since one run publishes one version;
+- The upstream repository **must** contain a valid `debian/` directory and
+  produce an `amd64` `.deb`.
+
+## Pinning an upstream ref
+
+By default an entry follows the upstream default branch, which means a new
+upstream commit — even one that does not bump `debian/changelog` — changes the
+published package on the next run. To build something fixed instead, append a
+fragment to the URL in `Software.list`:
+
+```
+https://github.com/zitzhen/patchsplit#tag=v1.5.1     # that exact tag
+https://github.com/zitzhen/GitTune#latest-tag        # the newest stable tag
+https://github.com/zitzhen/kzhento-installer-prompt#branch=dev
+https://github.com/win12-online/win12-desktop        # default branch, as before
+```
+
+Notes:
+
+- `#tag=` and `#branch=` fail the build if the ref does not exist upstream;
+  nothing falls back to the default branch, so a typo cannot quietly publish the
+  wrong thing.
+- `#latest-tag` is resolved when the build starts, so the package tracks upstream
+  releases without editing the manifest. Prerelease tags (`alpha`, `beta`, `rc`,
+  `pre`, `preview`, `dev`, `devel`, `snapshot`, `canary`, `nightly`) are skipped
+  so a release candidate is never shipped as the stable package; pin `#tag=` to
+  publish one deliberately. A repository with no tags at all fails the build.
+- The resolved commit is recorded as `source` in the build log under `/log/`, so
+  a `.deb` can be traced back to the exact upstream commit even when the entry
+  tracks a moving ref.
+
 ## Repository configuration
 
 Add the following secrets and variables under **Settings -> Secrets and variables -> Actions**.
@@ -206,6 +251,7 @@ The test suites that the **Script checks** workflow runs on every push:
 ./scripts/test-build-logs.sh              # log naming, staging and /log/ index
 ./scripts/test-log-release.sh             # log repository mirror and releases
 ./scripts/test-repository-filter.sh       # the repositories input and merge
+./scripts/test-upstream-ref.sh            # #tag=/#latest-tag/#branch= pins
 ```
 
 Local builds need `git`, `devscripts`, `equivs`, `dpkg-dev`, and `sudo` for installing build dependencies.

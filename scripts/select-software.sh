@@ -46,7 +46,11 @@ import re
 import sys
 
 with open(sys.argv[1]) as handle:
-    listed = [item["url"] for item in json.load(handle)]
+    listed_items = json.load(handle)
+listed = [item["url"] for item in listed_items]
+# The ref spec from the manifest travels with the entry: selecting a repository
+# must not silently drop the tag it is pinned to.
+ref_of = {item["url"]: item.get("ref", "") for item in listed_items}
 with open(sys.argv[2]) as handle:
     raw = handle.read()
 
@@ -76,7 +80,10 @@ for chunk in raw.split(","):
         requested.append(entry)
 
 if not requested:
-    print(json.dumps([{"url": url} for url in listed], separators=(",", ":")))
+    print(json.dumps(
+        [{"url": url, "ref": ref_of.get(url, "")} for url in listed],
+        separators=(",", ":"),
+    ))
     print(f"No repository filter given; all {len(listed)} listed entries "
           "will be built", file=sys.stderr)
     raise SystemExit(0)
@@ -128,7 +135,9 @@ if malformed or unknown:
 # Emit in manifest order so the matrix is stable between runs, regardless of the
 # order the URLs were typed in.
 wanted = set(selected)
-ordered = [{"url": url} for url in listed if url in wanted]
+ordered = [
+    {"url": url, "ref": ref_of.get(url, "")} for url in listed if url in wanted
+]
 
 print(json.dumps(ordered, separators=(",", ":")))
 print(f"Selected {len(ordered)} of {len(listed)} listed entries", file=sys.stderr)
