@@ -28,6 +28,13 @@ trap 'rm -rf "$stub_dir" "$out_dir"' EXIT
 # stub git: create a source tree that looks packaged
 cat >"$stub_dir/git" <<'EOF'
 #!/usr/bin/env bash
+# Only emulate what build-deb.sh asks for. An unscoped stub would also answer its
+# `git -C <dir> rev-parse HEAD` call by creating a directory literally named HEAD
+# in the working tree, which is how this test once littered the repository root.
+if [[ "$1" == "-C" ]]; then
+  echo "0123456789abcdef0123456789abcdef01234567"
+  exit 0
+fi
 dest="${!#}"; mkdir -p "$dest/debian"; exit 0
 EOF
 
@@ -131,6 +138,13 @@ echo "--- a log file must record the build and its status"
 mkdir -p "$out_dir/log-debs"
 cat >"$stub_dir/git" <<'EOF'
 #!/usr/bin/env bash
+# Only emulate what build-deb.sh asks for. An unscoped stub would also answer its
+# `git -C <dir> rev-parse HEAD` call by creating a directory literally named HEAD
+# in the working tree, which is how this test once littered the repository root.
+if [[ "$1" == "-C" ]]; then
+  echo "0123456789abcdef0123456789abcdef01234567"
+  exit 0
+fi
 dest="${!#}"; mkdir -p "$dest/debian"; exit 0
 EOF
 chmod +x "$stub_dir/git"
@@ -150,6 +164,53 @@ if ! grep -q '^exit     : 0$' "$out_dir/success.log" 2>/dev/null; then
 fi
 if ! grep -q '^upstream : https://github.com/zitzhen/patchsplit$' "$out_dir/success.log" 2>/dev/null; then
   echo "FAIL: the log does not name the upstream repository" >&2
+  fail=1
+fi
+
+echo "--- a pinned ref must be resolved, built and recorded in the log"
+# The log wrapper re-executes the script without a log, so the ref spec has to
+# travel as an argument; a wrapper that dropped it would build the default branch
+# while the log claimed the tag. The stub answers the two git calls the
+# resolution makes: `ls-remote` (peeled and plain ref lines) and `-C ... rev-parse`.
+cat >"$stub_dir/git" <<'EOF'
+#!/usr/bin/env bash
+pinned=abcdef0123456789abcdef0123456789abcdef01
+case "$1" in
+  ls-remote)
+    printf '%s\trefs/tags/v1.0.0^{}\n' "$pinned"
+    printf '%s\trefs/tags/v1.0.0\n' "$pinned"
+    exit 0
+    ;;
+  -C)
+    echo "$pinned"
+    exit 0
+    ;;
+esac
+dest="${!#}"; mkdir -p "$dest/debian"; exit 0
+EOF
+chmod +x "$stub_dir/git"
+mkdir -p "$out_dir/ref-debs"
+set +e
+PATH="$stub_dir:$PATH" bash "$script" \
+  "https://github.com/zitzhen/patchsplit" "$out_dir/ref-debs" \
+  "$out_dir/ref.log" "tag=v1.0.0" >/dev/null 2>&1
+status=$?
+set -e
+if (( status != 0 )); then
+  echo "FAIL: a build pinned to a tag exited $status, expected 0" >&2
+  fail=1
+fi
+if ! grep -q '^request  : tag=v1.0.0$' "$out_dir/ref.log" 2>/dev/null; then
+  echo "FAIL: the log does not record the requested ref" >&2
+  fail=1
+fi
+if ! grep -q '^ref      : v1.0.0$' "$out_dir/ref.log" 2>/dev/null; then
+  echo "FAIL: the log does not record the resolved ref" >&2
+  fail=1
+fi
+if ! grep -q '^source   : abcdef0123456789abcdef0123456789abcdef01$' \
+     "$out_dir/ref.log" 2>/dev/null; then
+  echo "FAIL: the log does not record the commit that was packaged" >&2
   fail=1
 fi
 
@@ -175,6 +236,13 @@ fi
 echo "--- the cleanup trap must not leak a scratch directory"
 cat >"$stub_dir/git" <<'EOF'
 #!/usr/bin/env bash
+# Only emulate what build-deb.sh asks for. An unscoped stub would also answer its
+# `git -C <dir> rev-parse HEAD` call by creating a directory literally named HEAD
+# in the working tree, which is how this test once littered the repository root.
+if [[ "$1" == "-C" ]]; then
+  echo "0123456789abcdef0123456789abcdef01234567"
+  exit 0
+fi
 dest="${!#}"; mkdir -p "$dest/debian"; exit 0
 EOF
 chmod +x "$stub_dir/git"

@@ -61,9 +61,25 @@ Commits without a valid sign-off are rejected by the `commit-msg` hook.
 - One HTTPS GitHub repository URL per line, e.g.
   `https://github.com/zitzhen/patchsplit`.
 - An optional trailing `.git` or `/` is accepted and normalized.
-- Blank lines and lines starting with `#` are ignored; inline `#` comments are
-  stripped.
-- Duplicate URLs are ignored (a warning is printed).
+- An entry may carry a `#` fragment that pins what is built, instead of following
+  the upstream default branch:
+  - `#tag=v1.5.1` — build that exact tag. Fails the build if the tag does not
+    exist upstream, rather than silently falling back.
+  - `#latest-tag` — build the newest stable tag, resolved at build time. Tags
+    that mark themselves as prereleases (`alpha`, `beta`, `rc`, `pre`, `preview`,
+    `dev`, `devel`, `snapshot`, `canary`, `nightly`) are skipped; pin an explicit
+    `#tag=` if a prerelease is genuinely wanted. Fails if the repository has no
+    tags at all.
+  - `#branch=dev` — build that exact branch.
+  - No fragment builds the upstream default branch, which is the previous
+    behaviour.
+- The commit that was actually packaged is recorded as `source` in the build log
+  under `/log/`, so a `.deb` can always be traced back to one upstream commit
+  even when the entry tracks a moving branch or `latest-tag`.
+- Blank lines and lines starting with `#` are ignored; an inline `#` preceded by
+  whitespace starts a comment, while a `#` attached to the URL is the fragment.
+- Duplicate URLs are ignored (a warning is printed). The same URL listed with two
+  different fragments is an error: one run publishes one version of a package.
 - The list must contain at least one entry.
 - The upstream repository **must** contain a `debian/` directory with valid
   Debian packaging metadata, and the build must produce an `amd64` `.deb`.
@@ -125,10 +141,13 @@ build logs (`log/**`) are excluded from the general pass and uploaded separately
 as `text/plain`.
 
 Build logs are optional but expected in CI. `scripts/build-deb.sh` accepts a
-third argument, a log path, and mirrors the whole build into it:
+third argument, a log path, and mirrors the whole build into it; an optional
+fourth argument pins the ref to build (`latest-tag`, `tag=<name>` or
+`branch=<name>`), the same spec a manifest fragment carries:
 
 ```bash
 ./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log
+./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log tag=v1.5.1
 ```
 
 The publish workflow collects those logs with `scripts/collect-logs.sh` into a
@@ -181,18 +200,21 @@ GitHub substitutes `${{ ... }}` expressions and then hands the result to bash, s
 an expression that looks like shell syntax can compile in the YAML and still fail
 at run time — a `${matrix.url#...}` written inline once broke every build with
 `bad substitution`. `scripts/test-workflow-build-step.sh` extracts the build step
-from the workflow and runs it under bash for a given matrix URL:
+from the workflow and runs it under bash for a given matrix URL and its manifest
+ref (empty for the default branch):
 
 ```bash
 ./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
   https://github.com/zitzhen/patchsplit
+./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
+  https://github.com/zitzhen/patchsplit tag=v1.5.1
 ```
 
-The **Script checks** workflow runs that for every `Software.list` entry, along
-with `bash -n` over every script and every workflow `run:` block, the four test
-suites above, and a check that the workflows only reference real `github.*`
-context fields. A mistake here therefore fails the pull request instead of the
-next publish.
+The **Script checks** workflow runs that for every `Software.list` entry with its
+own ref, along with `bash -n` over every script and every workflow `run:` block,
+the test suites above and `scripts/test-upstream-ref.sh`, and a check that the
+workflows only reference real `github.*` context fields. A mistake here therefore
+fails the pull request instead of the next publish.
 
 The publish workflow also takes an optional `repositories` input: a
 comma-separated list of repository URLs that limits the run to those packages.

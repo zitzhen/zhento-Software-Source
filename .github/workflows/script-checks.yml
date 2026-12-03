@@ -90,6 +90,7 @@ jobs:
           expressions = {
               "inputs.repositories": "https://github.com/zitzhen/patchsplit",
               "matrix.url": "https://github.com/zitzhen/patchsplit",
+              "matrix.ref": "tag=v1.0.0",
               "github.run_id": "46640252167",
               "github.repository": "zitzhen/zhento-Software-Source",
               "secrets.R2_ACCOUNT_ID": "account",
@@ -150,13 +151,25 @@ jobs:
         # it did not rebuild.
         run: ./scripts/test-repository-filter.sh
 
+      - name: Test upstream ref pinning
+        # A manifest entry may pin a tag or ask for the newest stable tag. The
+        # resolution runs against a local repository, so no network is needed.
+        run: ./scripts/test-upstream-ref.sh
+
       - name: Test the workflow build steps under bash
         # Guards against shell mistakes in run: blocks that only surface when a
         # real publish runs, such as ${matrix.url#...} failing with a bad
         # substitution after GitHub has substituted the expression.
         run: |
-          for entry in $(./scripts/parse-software-list.sh Software.list \
-            | python3 -c 'import json,sys; print(" ".join(i["url"] for i in json.load(sys.stdin)))'); do
-            echo "--- $entry"
-            ./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml "$entry"
-          done
+          # Every manifest entry is exercised with its own ref spec, because the
+          # step splices both matrix fields into the run block: an entry pinned
+          # to a tag must not fail on an expression the default-branch entries
+          # never touch.
+          ./scripts/parse-software-list.sh Software.list \
+            | python3 -c 'import json,sys; [print(i["url"], i["ref"] or "-") for i in json.load(sys.stdin)]' \
+            | while read -r url ref; do
+                [[ "$ref" == "-" ]] && ref=""
+                echo "--- $url (ref='$ref')"
+                ./scripts/test-workflow-build-step.sh \
+                  .github/workflows/publish-apt.yml "$url" "$ref"
+              done

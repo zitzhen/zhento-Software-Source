@@ -5,10 +5,26 @@
 # Software manifest for the apt repository published at
 # https://apt.zhento.zitzhen.cn
 # Format: one HTTPS GitHub repository URL per line.
-# Blank lines and lines starting with '#' are ignored.
+#
+# An entry may pin what gets built by appending a fragment to the URL:
+#
+#   https://github.com/owner/repo#tag=v1.5.1     build that exact tag
+#   https://github.com/owner/repo#latest-tag     build the newest stable tag
+#   https://github.com/owner/repo#branch=dev     build that exact branch
+#   https://github.com/owner/repo                build the default branch (HEAD)
+#
+# Without a fragment the default branch is built, so adding no fragment keeps the
+# previous behaviour. "latest-tag" ignores prerelease tags (alpha, beta, rc, pre,
+# preview, dev, nightly and similar) so a release candidate is never published as
+# the stable package; pin an explicit #tag= to ship one deliberately.
+# The commit actually built is recorded as "source" in the build log.
+#
+# Blank lines and lines starting with '#' are ignored; an inline '#' after
+# whitespace starts a comment, while a '#' attached to the URL is the fragment.
 # Every listed repository must contain a debian/ directory so that the workflow
 # can build an amd64 .deb package with dpkg-buildpackage.
-# Duplicate URLs are ignored.
+# Duplicate URLs are ignored; the same URL with two different fragments is an
+# error, because one run publishes one version of a package.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------

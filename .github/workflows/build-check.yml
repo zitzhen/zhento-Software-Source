@@ -77,4 +77,8 @@ jobs:
           sudo apt-get install -y -qq devscripts equivs dpkg-dev
 
       - name: Build the binary package
-        run: ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs"
+        # The ref spec comes from the manifest fragment (#tag=, #latest-tag,
+        # #branch=) and is passed as its own argument; the empty third argument
+        # keeps this check log-free, as before.
+        run: ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" \
+          "" "${{ matrix.ref }}"
