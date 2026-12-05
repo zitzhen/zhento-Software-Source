@@ -133,6 +133,13 @@ against any directory without packaging anything:
 scripts/generate-index.sh /path/to/staged/repo
 ```
 
+Those pages follow the reader's system colour scheme. All colours live in custom
+properties on `:root`, and `@media (prefers-color-scheme: dark)` restates the
+palette; no colour is written straight into a rule block, because a literal there
+would be frozen into one scheme and lose its contrast on the other. Keep new
+colours as `var(--name)` references and add the dark value alongside the light
+one. `script-checks.yml` asserts this shape, so a hard-coded colour fails CI.
+
 If you change how the published tree is synced, keep the `index.html` files on a
 separate `aws s3 sync` pass: they must be uploaded with an explicit `text/html`
 content type, otherwise R2 serves them as `application/octet-stream` and the

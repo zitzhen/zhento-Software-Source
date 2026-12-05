@@ -115,27 +115,56 @@ write_index() {
     printf '<head>\n'
     printf '<meta charset="utf-8">\n'
     printf '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    # Tint the browser UI to match the scheme the reader's system prefers. A
+    # browser that ignores the media attribute falls back to the first tag, which
+    # is the light background, so the light page keeps its old address-bar colour.
+    printf '<meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)">\n'
+    printf '<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">\n'
     printf '<title>Index of %s</title>\n' "$(html_escape "$title_path")"
     cat <<'CSS'
 <style>
+  /* Every colour is declared once as a custom property so the dark scheme below
+     only has to restate the palette, never the rules that use it. Keeping the
+     literals out of the rule blocks is load-bearing: a hard-coded colour there
+     would survive into the dark scheme and render without enough contrast. */
+  :root {
+    color-scheme: light dark;
+    --fg: #111;
+    --bg: #fff;
+    --muted: #555;
+    --faint: #666;
+    --link: #0645ad;
+    --rule: #ddd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e6edf3;
+      --bg: #0d1117;
+      --muted: #9198a1;
+      --faint: #8b949e;
+      --link: #4493f8;
+      --rule: #30363d;
+    }
+  }
   body { margin: 0 auto; max-width: 60rem; padding: 1.5rem 1rem 3rem;
          font-family: "Helvetica Neue", Arial, "Noto Sans", sans-serif;
-         color: #111; background: #fff; }
+         color: var(--fg); background: var(--bg); }
   h1 { font-size: clamp(1.6rem, 5vw, 2.4rem); margin: 0 0 1.5rem; word-break: break-word; }
   table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-weight: 600; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
+  th { text-align: left; font-weight: 600; padding: .35rem .5rem;
+       border-bottom: 1px solid var(--rule); }
   td { padding: .3rem .5rem; vertical-align: bottom; }
-  td.date, td.size { color: #555; font-size: .85rem; white-space: nowrap; }
+  td.date, td.size { color: var(--muted); font-size: .85rem; white-space: nowrap; }
   td.size { text-align: right; }
   td.date { text-align: right; }
   th.size { text-align: right; }
-  a { color: #0645ad; text-decoration: none; }
+  a { color: var(--link); text-decoration: none; }
   a:hover, a:focus { text-decoration: underline; }
   tr.dir td.name a::before { content: "\1F4C1\00a0"; }
   tr.file td.name a::before { content: "\1F4C4\00a0"; }
   tr.parent td.name a::before { content: "\2191\00a0"; }
-  footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #ddd;
-           color: #666; font-size: .8rem; }
+  footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--rule);
+           color: var(--faint); font-size: .8rem; }
 </style>
 CSS
     printf '</head>\n<body>\n'
