@@ -28,7 +28,7 @@ The repository URL changed from `https://apt.zitzhen.cn` to
 2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`. An entry may pin what is built with a `#` fragment (`#tag=`, `#latest-tag`, `#branch=`); without one the upstream default branch is built. See [Pinning an upstream ref](#pinning-an-upstream-ref).
 3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates `Packages`, `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
 4. `scripts/collect-logs.sh` stages each package's build log into `/log/<date>-<run-id>/`, and `scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run directory already in the bucket.
-5. `scripts/generate-index.sh` writes a browsable `index.html` into the repository root and every subdirectory.
+5. `scripts/generate-index.sh` writes a browsable, scheme-aware `index.html` into the repository root and every subdirectory.
 6. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
 
 The published layout uses suite `stable`, component `main`, and architecture `amd64`:
@@ -108,6 +108,8 @@ subdirectory (`pool/`, `dists/stable/`, ...) carry a generated `index.html` that
 lists files and folders with sizes and modification times, like an Apache
 directory listing. The indexes are uploaded with an explicit `text/html` content
 type and a short `max-age`, so browsers render them instead of downloading them.
+They also follow the reader's system colour scheme: a machine set to a dark
+scheme gets a dark listing, and the light palette is unchanged.
 
 Generate them locally against any staged tree:
 
