@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Assemble apt metadata for the stable/main/amd64 suite, sign it and export the key.
+# Assemble apt metadata for the stable/main suite across all present
+# architectures, sign it and export the key.
 set -euo pipefail
 
 if [[ $# -ne 3 ]]; then
@@ -13,7 +14,6 @@ gpg_key_id="$3"
 
 suite="stable"
 component="main"
-arch="amd64"
 dists_dir="$publish_root/dists/$suite"
 
 if [[ ! -d "$artifacts_dir" ]]; then
@@ -24,23 +24,28 @@ fi
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-mkdir -p "$dists_dir/$component/binary-$arch" "$publish_root/pool/$component"
+mkdir -p "$dists_dir/$component" "$publish_root/pool/$component"
 rm -f "$dists_dir/Release" "$dists_dir/InRelease" "$dists_dir/Release.gpg"
 
 shopt -s nullglob
-debs=("$artifacts_dir"/*_"$arch".deb)
+debs=("$artifacts_dir"/*.deb)
 shopt -u nullglob
 
 if (( ${#debs[@]} == 0 )); then
-  echo "Error: no ${arch} .deb files found in $artifacts_dir" >&2
+  echo "Error: no .deb files found in $artifacts_dir" >&2
   exit 1
 fi
 
+declare -A seen_archs=()
 for deb in "${debs[@]}"; do
   package_name="$(dpkg-deb -f "$deb" Package)"
-  if [[ -z "$package_name" ]]; then
-    echo "Error: cannot read the Package field from $deb" >&2
+  package_arch="$(dpkg-deb -f "$deb" Architecture)"
+  if [[ -z "$package_name" || -z "$package_arch" ]]; then
+    echo "Error: cannot read Package/Architecture fields from $deb" >&2
     exit 1
+  fi
+  if [[ "$package_arch" != "all" ]]; then
+    seen_archs["$package_arch"]=1
   fi
   if [[ "$package_name" == lib* ]]; then
     prefix="${package_name:0:4}"
@@ -52,13 +57,25 @@ for deb in "${debs[@]}"; do
   cp -f "$deb" "$target_dir/"
 done
 
-echo "Indexing ${#debs[@]} package(s)" >&2
+# Publish indexes for every binary architecture present in the pool; if only
+# Architecture: all packages exist, default to amd64 so the suite stays valid.
+if (( ${#seen_archs[@]} == 0 )); then
+  archs=(amd64)
+else
+  mapfile -t archs < <(printf '%s\n' "${!seen_archs[@]}" | sort)
+fi
+architectures_field="${archs[*]}"
+
+echo "Indexing ${#debs[@]} package(s) for architecture(s): $architectures_field" >&2
 (
   cd "$publish_root"
-  dpkg-scanpackages "pool/$component" /dev/null \
-    > "dists/$suite/$component/binary-$arch/Packages"
-  gzip -9c "dists/$suite/$component/binary-$arch/Packages" \
-    > "dists/$suite/$component/binary-$arch/Packages.gz"
+  for arch in "${archs[@]}"; do
+    mkdir -p "dists/$suite/$component/binary-$arch"
+    dpkg-scanpackages --arch "$arch" "pool/$component" /dev/null \
+      > "dists/$suite/$component/binary-$arch/Packages"
+    gzip -9c "dists/$suite/$component/binary-$arch/Packages" \
+      > "dists/$suite/$component/binary-$arch/Packages.gz"
+  done
 )
 
 echo "Generating Release metadata" >&2
@@ -69,7 +86,7 @@ echo "Generating Release metadata" >&2
     -o "APT::FTPArchive::Release::Label=zhento-Software-Source" \
     -o "APT::FTPArchive::Release::Suite=$suite" \
     -o "APT::FTPArchive::Release::Codename=$suite" \
-    -o "APT::FTPArchive::Release::Architectures=$arch" \
+    -o "APT::FTPArchive::Release::Architectures=$architectures_field" \
     -o "APT::FTPArchive::Release::Components=$component" \
     -o "APT::FTPArchive::Release::Description=zhento-Software-Source packages" \
     release "dists/$suite" > "$tmp_dir/Release"

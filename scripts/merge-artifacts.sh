@@ -50,6 +50,10 @@ package_of() {
   dpkg-deb -f "$1" Package 2>/dev/null || true
 }
 
+arch_of() {
+  dpkg-deb -f "$1" Architecture 2>/dev/null || true
+}
+
 version_of() {
   dpkg-deb -f "$1" Version 2>/dev/null || true
 }
@@ -57,27 +61,30 @@ version_of() {
 declare -A built_packages=()
 for deb in "${built[@]}"; do
   name="$(package_of "$deb")"
-  if [[ -z "$name" ]]; then
-    echo "Error: cannot read the Package field from $deb" >&2
+  arch="$(arch_of "$deb")"
+  if [[ -z "$name" || -z "$arch" ]]; then
+    echo "Error: cannot read Package/Architecture fields from $deb" >&2
     exit 1
   fi
-  built_packages["$name"]=1
+  built_packages["${name}:${arch}"]=1
 done
 
-# Pick the newest published version per package. The pool keeps every version
-# ever built, so copying all of them would re-index superseded packages that a
-# full rebuild never lists.
+# Pick the newest published version per (package, architecture) pair. Keying by
+# package name alone would let an amd64 rebuild drop a published arm64 package
+# of the same name (or vice versa).
 declare -A newest_file=()
 declare -A newest_version=()
 candidates=0
 while IFS= read -r -d '' previous; do
   name="$(package_of "$previous")"
-  if [[ -z "$name" ]]; then
+  arch="$(arch_of "$previous")"
+  if [[ -z "$name" || -z "$arch" ]]; then
     echo "Warning: skipping unreadable package file: $previous" >&2
     continue
   fi
+  key="${name}:${arch}"
   candidates=$(( candidates + 1 ))
-  if [[ -n "${built_packages[$name]:-}" ]]; then
+  if [[ -n "${built_packages[$key]:-}" ]]; then
     continue
   fi
   version="$(version_of "$previous")"
@@ -87,10 +94,10 @@ while IFS= read -r -d '' previous; do
     echo "Warning: skipping package file with an unusable Version: $previous" >&2
     continue
   fi
-  if [[ -z "${newest_file[$name]:-}" ]] \
-    || dpkg --compare-versions "$version" gt "${newest_version[$name]}"; then
-    newest_file["$name"]="$previous"
-    newest_version["$name"]="$version"
+  if [[ -z "${newest_file[$key]:-}" ]] \
+    || dpkg --compare-versions "$version" gt "${newest_version[$key]}"; then
+    newest_file["$key"]="$previous"
+    newest_version["$key"]="$version"
   fi
 done < <(find "$published_dir" -type f -name '*.deb' -print0)
 
@@ -100,9 +107,9 @@ if (( candidates == 0 )); then
 fi
 
 kept=0
-for name in "${!newest_file[@]}"; do
-  cp -f "${newest_file[$name]}" "$built_dir/"
-  echo "Preserved $name ${newest_version[$name]} (not rebuilt in this run)" >&2
+for key in "${!newest_file[@]}"; do
+  cp -f "${newest_file[$key]}" "$built_dir/"
+  echo "Preserved $key ${newest_version[$key]} (not rebuilt in this run)" >&2
   kept=$(( kept + 1 ))
 done
 
