@@ -117,20 +117,21 @@ fi
 # --- merge-artifacts.sh ----------------------------------------------------
 
 make_deb() {
-  # make_deb <output-dir> <package> <version> -> prints the .deb path
-  local out_dir="$1" package="$2" version="$3"
+  # make_deb <output-dir> <package> <version> [arch] -> creates the .deb
+  local out_dir="$1" package="$2" version="$3" arch="${4:-amd64}"
   local root
   root="$(mktemp -d)"
   mkdir -p "$root/DEBIAN"
+  chmod 0755 "$root/DEBIAN"
   cat > "$root/DEBIAN/control" <<CONTROL
 Package: $package
 Version: $version
-Architecture: amd64
+Architecture: $arch
 Maintainer: Test <test@example.com>
 Description: test package
 CONTROL
   mkdir -p "$out_dir"
-  dpkg-deb --build "$root" "$out_dir/${package}_${version}_amd64.deb" >/dev/null 2>&1
+  dpkg-deb --build "$root" "$out_dir/${package}_${version}_${arch}.deb" >/dev/null 2>&1
   rm -rf "$root"
 }
 
@@ -138,28 +139,34 @@ built="$tmp/built"
 published="$tmp/published/pool/main/g/gittune"
 mkdir -p "$built" "$published"
 
-# This run rebuilt gittune; the pool still holds an older gittune and the two
-# packages that were not rebuilt.
-make_deb "$built" gittune 2.0 >/dev/null
-make_deb "$tmp/old" gittune 1.0 >/dev/null
-make_deb "$published" patchsplit 1.4 >/dev/null
-make_deb "$published" patchsplit 1.3 >/dev/null
-make_deb "$published" ddm-sync 0.9 >/dev/null
+# This run rebuilt gittune for amd64; the pool still holds an older amd64
+# gittune, an arm64 gittune, and the packages that were not rebuilt.
+make_deb "$built" gittune 2.0 amd64 >/dev/null
+make_deb "$published" gittune 1.0 amd64 >/dev/null
+make_deb "$published" gittune 1.0 arm64 >/dev/null
+make_deb "$published" patchsplit 1.4 amd64 >/dev/null
+make_deb "$published" patchsplit 1.3 amd64 >/dev/null
+make_deb "$published" patchsplit 1.4 arm64 >/dev/null
+make_deb "$published" ddm-sync 0.9 all >/dev/null
 
 "$merge" "$built" "$tmp/published/pool" >/dev/null 2>"$tmp/merge.log"
 
-# The rebuilt package replaces its published version, not ships alongside it.
+# The rebuilt amd64 package replaces its published amd64 version, while the
+# published arm64 package of the same name is preserved.
 test -f "$built/gittune_2.0_amd64.deb" || fail "the rebuilt package must be kept"
 test ! -e "$built/gittune_1.0_amd64.deb" \
   || fail "the superseded version of a rebuilt package must be dropped"
-# Unrebuilt packages are preserved so the index still lists them.
-test -f "$built/patchsplit_1.4_amd64.deb" || fail "unrebuilt packages must be preserved"
-test -f "$built/ddm-sync_0.9_amd64.deb" || fail "unrebuilt packages must be preserved"
+test -f "$built/gittune_1.0_arm64.deb" \
+  || fail "an unrebuilt architecture of a rebuilt package must be preserved"
+# Unrebuilt packages are preserved across architectures so the index still lists them.
+test -f "$built/patchsplit_1.4_amd64.deb" || fail "unrebuilt amd64 packages must be preserved"
+test -f "$built/patchsplit_1.4_arm64.deb" || fail "unrebuilt arm64 packages must be preserved"
+test -f "$built/ddm-sync_0.9_all.deb" || fail "unrebuilt arch-all packages must be preserved"
 # Only the newest published version is preserved, as in a full rebuild.
 test ! -e "$built/patchsplit_1.3_amd64.deb" \
   || fail "only the newest published version of a package may be preserved"
 
-grep -q 'Preserved 2 previously published package' "$tmp/merge.log" \
+grep -q 'Preserved 4 previously published package' "$tmp/merge.log" \
   || fail "the merge must report how many packages it preserved"
 
 # A missing published tree (first ever publish) is not an error.
