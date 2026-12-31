@@ -19,22 +19,29 @@
 # the stable package; pin an explicit #tag= to ship one deliberately.
 # The commit actually built is recorded as "source" in the build log.
 #
+# An entry may also opt into ARM64 builds by appending `arm64=true` after
+# whitespace (omitting it or writing `arm64=false` builds amd64 only):
+#
+#   https://github.com/owner/repo arm64=true
+#   https://github.com/owner/repo#tag=v1.5.1 arm64=true
+#
 # Blank lines and lines starting with '#' are ignored; an inline '#' after
 # whitespace starts a comment, while a '#' attached to the URL is the fragment.
 # Every listed repository must contain a debian/ directory so that the workflow
-# can build an amd64 .deb package with dpkg-buildpackage.
-# Duplicate URLs are ignored; the same URL with two different fragments is an
-# error, because one run publishes one version of a package.
+# can build an amd64 (and, when arm64=true, arm64) .deb package with
+# dpkg-buildpackage.
+# Duplicate URLs are ignored; the same URL with conflicting fragments or arm64
+# settings is an error, because one run publishes one configuration per package.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Author: Oliver Lin <oliver@liuxiaozhen.dev>
 # Maintainer: Oliver Lin <oliver@liuxiaozhen.dev>
-https://github.com/zitzhen/patchsplit
+https://github.com/zitzhen/patchsplit arm64=true
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Author: Oliver Lin <oliver@liuxiaozhen.dev>
 # Maintainer: Oliver Lin <oliver@liuxiaozhen.dev>
-https://github.com/zitzhen/calamares-settings-zhento
+https://github.com/zitzhen/calamares-settings-zhento arm64=true
 # ---------------------------------------------------------------------------
