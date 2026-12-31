@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Emit a JSON matrix of repositories newly added to Software.list relative to
-# a base Git revision. The current list is read from the working tree.
+# Emit a JSON build matrix of repository/architecture pairs that need build
+# verification relative to a base Git revision. The current list is read from
+# the working tree.
+#
+# Triggers a build for:
+#   - newly added repositories (amd64, plus arm64 if arm64=true)
+#   - existing repositories whose pinned ref changed (all enabled architectures)
+#   - existing repositories whose arm64 flag changed from false to true (arm64)
 set -euo pipefail
 
 if [[ $# -ne 1 && $# -ne 2 ]]; then
@@ -39,8 +45,42 @@ python3 - "$base_json" "$head_json" <<'PY'
 import json
 import sys
 
-base = {item["url"] for item in json.loads(sys.argv[1])}
+RUNNERS = {
+    "amd64": "ubuntu-latest",
+    "arm64": "ubuntu-26.04-arm",
+}
+
+base = {item["url"]: item for item in json.loads(sys.argv[1])}
 head = json.loads(sys.argv[2])
-added = [item for item in head if item["url"] not in base]
-print(json.dumps(added, separators=(",", ":")))
+
+matrix = []
+for item in head:
+    url = item["url"]
+    ref = item.get("ref", "")
+    arm64 = item.get("arm64") is True
+    prev = base.get(url)
+
+    if prev is None or prev.get("ref", "") != ref:
+        matrix.append({
+            "url": url,
+            "ref": ref,
+            "arch": "amd64",
+            "runner": RUNNERS["amd64"],
+        })
+        if arm64:
+            matrix.append({
+                "url": url,
+                "ref": ref,
+                "arch": "arm64",
+                "runner": RUNNERS["arm64"],
+            })
+    elif arm64 and prev.get("arm64") is not True:
+        matrix.append({
+            "url": url,
+            "ref": ref,
+            "arch": "arm64",
+            "runner": RUNNERS["arm64"],
+        })
+
+print(json.dumps(matrix, separators=(",", ":")))
 PY
