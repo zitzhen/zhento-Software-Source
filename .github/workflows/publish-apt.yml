@@ -23,7 +23,6 @@ concurrency:
 env:
   APT_SUITE: stable
   APT_COMPONENT: main
-  APT_ARCH: amd64
 
 jobs:
   prepare:
@@ -45,15 +44,16 @@ jobs:
         env:
           REPOSITORIES: ${{ inputs.repositories }}
         run: |
-          packages="$(./scripts/select-software.sh Software.list "$REPOSITORIES")"
+          selected="$(./scripts/select-software.sh Software.list "$REPOSITORIES")"
+          packages="$(./scripts/expand-build-matrix.sh "$selected")"
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           # Whether this run is a partial rebuild is decided by comparing the
-          # selected matrix with the whole manifest, not by looking at the raw
-          # input: a value that selects every entry (or only separators) still
+          # selected repositories with the whole manifest, not by looking at the
+          # raw input: a value that selects every entry (or only separators) still
           # publishes everything, and only a real subset needs the publish job to
           # restore the packages it did not rebuild.
           all_packages="$(./scripts/parse-software-list.sh Software.list)"
-          if [[ "$packages" == "$all_packages" ]]; then
+          if [[ "$selected" == "$all_packages" ]]; then
             echo "filtered=false" >> "$GITHUB_OUTPUT"
           else
             echo "filtered=true" >> "$GITHUB_OUTPUT"
@@ -62,9 +62,9 @@ jobs:
           echo "Build matrix: $packages"
 
   build:
-    name: Build ${{ matrix.url }}
+    name: Build ${{ matrix.url }} (${{ matrix.arch }})
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -83,13 +83,13 @@ jobs:
           # The log name is derived by a script, not inline: GitHub expressions
           # like ${{ matrix.url }} must never be spliced into shell parameter
           # expansion, which fails with "bad substitution".
-          slug="$(./scripts/log-file-name.sh "${{ matrix.url }}")"
+          slug="$(./scripts/log-file-name.sh "${{ matrix.url }}" "${{ matrix.arch }}")"
           echo "Build log: $RUNNER_TEMP/logs/$slug"
           # The ref spec comes from the manifest fragment (#tag=, #latest-tag,
           # #branch=) and is passed as an argument, not through the environment:
           # an empty value must stay distinguishable from an unset one.
           ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" \
-            "$RUNNER_TEMP/logs/$slug" "${{ matrix.ref }}"
+            "$RUNNER_TEMP/logs/$slug" "${{ matrix.ref }}" "${{ matrix.arch }}"
 
       - name: Upload the binary package
         uses: actions/upload-artifact@v4

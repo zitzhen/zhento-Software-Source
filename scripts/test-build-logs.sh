@@ -45,8 +45,15 @@ check "a trailing .git is normalized away" \
 check "a trailing slash is accepted" \
   test "$(./scripts/log-file-name.sh https://github.com/zitzhen/patchsplit/)" = \
   "zitzhen-patchsplit.log"
+check "an architecture suffix is appended for amd64" \
+  test "$(./scripts/log-file-name.sh https://github.com/zitzhen/patchsplit amd64)" = \
+  "zitzhen-patchsplit-amd64.log"
+check "an architecture suffix is appended for arm64" \
+  test "$(./scripts/log-file-name.sh https://github.com/zitzhen/patchsplit arm64)" = \
+  "zitzhen-patchsplit-arm64.log"
 rejects "a non-GitHub URL" ./scripts/log-file-name.sh https://example.com/a/b
 rejects "a URL without a repository" ./scripts/log-file-name.sh https://github.com/onlyowner
+rejects "an invalid architecture" ./scripts/log-file-name.sh https://github.com/zitzhen/patchsplit ../bad
 
 # --- run directory names --------------------------------------------------
 check "a run id and a date make the directory name" \

@@ -59,10 +59,10 @@ jobs:
           echo "New repositories: $packages"
 
   build:
-    name: Build ${{ matrix.url }}
+    name: Build ${{ matrix.url }} (${{ matrix.arch }})
     needs: prepare
     if: needs.prepare.outputs.packages != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,4 +81,4 @@ jobs:
         # #branch=) and is passed as its own argument; the empty third argument
         # keeps this check log-free, as before.
         run: ./scripts/build-deb.sh "${{ matrix.url }}" "$RUNNER_TEMP/debs" \
-          "" "${{ matrix.ref }}"
+          "" "${{ matrix.ref }}" "${{ matrix.arch }}"

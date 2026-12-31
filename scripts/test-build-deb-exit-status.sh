@@ -255,6 +255,30 @@ if (( after > before )); then
   fail=1
 fi
 
+echo "--- target architecture argument collects both <arch> and all .deb outputs"
+cat >"$stub_dir/dpkg-buildpackage" <<'EOF'
+#!/usr/bin/env bash
+: > "../fake_1.0_arm64.deb"
+: > "../fake-data_1.0_all.deb"
+EOF
+chmod +x "$stub_dir/dpkg-buildpackage"
+mkdir -p "$out_dir/arm64-debs"
+arm64_log="$out_dir/arm64.log"
+if ! PATH="$stub_dir:$PATH" bash "$script" \
+     "https://github.com/zitzhen/patchsplit" "$out_dir/arm64-debs" "$arm64_log" "" "arm64" \
+     >/dev/null 2>&1; then
+  echo "FAIL: arm64 build should succeed" >&2
+  fail=1
+fi
+if [[ ! -f "$out_dir/arm64-debs/fake_1.0_arm64.deb" || ! -f "$out_dir/arm64-debs/fake-data_1.0_all.deb" ]]; then
+  echo "FAIL: arm64 build must collect both _arm64.deb and _all.deb" >&2
+  fail=1
+fi
+if ! grep -q '^arch     : arm64$' "$arm64_log" 2>/dev/null; then
+  echo "FAIL: arm64 log must record 'arch     : arm64'" >&2
+  fail=1
+fi
+
 if (( fail != 0 )); then
   exit 1
 fi

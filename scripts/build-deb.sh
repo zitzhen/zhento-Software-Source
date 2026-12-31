@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build an amd64 binary package from an upstream repository with debian/ metadata.
+# Build a binary package from an upstream repository with debian/ metadata.
 #
-# Usage: build-deb.sh <upstream-url> <output-dir> [log-file] [ref-spec]
+# Usage: build-deb.sh <upstream-url> <output-dir> [log-file] [ref-spec] [arch]
 #
 #   ref-spec  optional; what to build instead of the upstream default branch:
 #               latest-tag      the newest stable tag
@@ -9,13 +9,16 @@
 #               branch=<name>   an exact branch
 #             Omitted or empty means the default branch, which is the historical
 #             behaviour and keeps existing manifests working unchanged.
+#   arch      optional; target Debian architecture (defaults to the host
+#             architecture from dpkg --print-architecture, or amd64).
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 4 ]]; then
-  echo "Usage: build-deb.sh <upstream-url> <output-dir> [log-file] [ref-spec]" >&2
+if [[ $# -lt 2 || $# -gt 5 ]]; then
+  echo "Usage: build-deb.sh <upstream-url> <output-dir> [log-file] [ref-spec] [arch]" >&2
   echo "  log-file  optional; the whole build output is copied into this file" >&2
   echo "  ref-spec  optional; latest-tag | tag=<name> | branch=<name>" >&2
   echo "            (omitted builds the upstream default branch)" >&2
+  echo "  arch      optional; target Debian architecture (default: host arch)" >&2
   exit 1
 fi
 
@@ -23,6 +26,7 @@ upstream_url="$1"
 output_dir="$2"
 log_file="${3:-}"
 ref_spec="${4:-}"
+arch_suffix="${5:-${TARGET_ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}}"
 
 # With a log file, re-run this script without one and mirror everything it
 # prints into the log. Re-executing rather than restructuring the build leaves
@@ -38,6 +42,7 @@ if [[ -n "$log_file" ]]; then
     printf 'zhento-Software-Source build log\n'
     printf 'upstream : %s\n' "$upstream_url"
     printf 'request  : %s\n' "${ref_spec:-(default branch)}"
+    printf 'arch     : %s\n' "$arch_suffix"
     printf 'started  : %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
     printf 'host     : %s\n' "$(uname -srm 2>/dev/null || printf 'unknown')"
     printf 'runner   : %s\n' "${RUNNER_OS:-local}${RUNNER_ARCH:+/${RUNNER_ARCH}}"
@@ -55,7 +60,7 @@ if [[ -n "$log_file" ]]; then
   # positional argument, not through the environment, so an empty value cannot be
   # confused with an unset one.
   set +e
-  bash "${BASH_SOURCE[0]}" "$upstream_url" "$output_dir" "" "$ref_spec" 2>&1 \
+  bash "${BASH_SOURCE[0]}" "$upstream_url" "$output_dir" "" "$ref_spec" "$arch_suffix" 2>&1 \
     | tee -a "$log_file"
   status="${PIPESTATUS[0]}"
   set -e
@@ -73,7 +78,6 @@ if [[ -n "$log_file" ]]; then
   rm -f "$resolve_file"
   exit "$status"
 fi
-arch_suffix="amd64"
 work_dir=""
 
 # The resolved ref and commit are recorded in the log by the wrapper below. They
@@ -198,11 +202,11 @@ build() {
 
   mkdir -p "$output_dir"
   shopt -s nullglob
-  local debs=("$work_dir"/*_"$arch_suffix".deb)
+  local debs=("$work_dir"/*_"$arch_suffix".deb "$work_dir"/*_all.deb)
   shopt -u nullglob
 
   if (( ${#debs[@]} == 0 )); then
-    echo "Error: no amd64 .deb was produced from $upstream_url" >&2
+    echo "Error: no ${arch_suffix}/all .deb was produced from $upstream_url" >&2
     return 1
   fi
 

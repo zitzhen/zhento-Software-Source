@@ -91,6 +91,7 @@ jobs:
               "inputs.repositories": "https://github.com/zitzhen/patchsplit",
               "matrix.url": "https://github.com/zitzhen/patchsplit",
               "matrix.ref": "tag=v1.0.0",
+              "matrix.arch": "amd64",
               "github.run_id": "46640252167",
               "github.repository": "zitzhen/zhento-Software-Source",
               "secrets.R2_ACCOUNT_ID": "account",
@@ -242,6 +243,9 @@ jobs:
         # resolution runs against a local repository, so no network is needed.
         run: ./scripts/test-upstream-ref.sh
 
+      - name: Test multi-architecture support
+        run: ./scripts/test-multi-arch.sh
+
       - name: Test the workflow build steps under bash
         # Guards against shell mistakes in run: blocks that only surface when a
         # real publish runs, such as ${matrix.url#...} failing with a bad
@@ -252,10 +256,11 @@ jobs:
           # to a tag must not fail on an expression the default-branch entries
           # never touch.
           ./scripts/parse-software-list.sh Software.list \
-            | python3 -c 'import json,sys; [print(i["url"], i["ref"] or "-") for i in json.load(sys.stdin)]' \
-            | while read -r url ref; do
+            | ./scripts/expand-build-matrix.sh \
+            | python3 -c 'import json,sys; [print(i["url"], i["ref"] or "-", i["arch"]) for i in json.load(sys.stdin)]' \
+            | while read -r url ref arch; do
                 [[ "$ref" == "-" ]] && ref=""
-                echo "--- $url (ref='$ref')"
+                echo "--- $url (ref='$ref', arch='$arch')"
                 ./scripts/test-workflow-build-step.sh \
-                  .github/workflows/publish-apt.yml "$url" "$ref"
+                  .github/workflows/publish-apt.yml "$url" "$ref" "$arch"
               done

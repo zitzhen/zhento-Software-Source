@@ -109,7 +109,7 @@ if [[ -n "$deb_names" ]]; then
 
 ## Packages
 
-The \`amd64\` \`.deb\` files built by this run are attached to this release and are
+The binary \`.deb\` files built by this run are attached to this release and are
 **not** committed to the repository:
 
 $deb_names"

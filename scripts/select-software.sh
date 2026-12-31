@@ -48,9 +48,16 @@ import sys
 with open(sys.argv[1]) as handle:
     listed_items = json.load(handle)
 listed = [item["url"] for item in listed_items]
-# The ref spec from the manifest travels with the entry: selecting a repository
-# must not silently drop the tag it is pinned to.
-ref_of = {item["url"]: item.get("ref", "") for item in listed_items}
+# The ref spec and arm64 flag from the manifest travel with the entry: selecting
+# a repository must not silently drop the tag it is pinned to or its arch flag.
+entry_of = {
+    item["url"]: {
+        "url": item["url"],
+        "ref": item.get("ref", ""),
+        "arm64": bool(item.get("arm64", False)),
+    }
+    for item in listed_items
+}
 with open(sys.argv[2]) as handle:
     raw = handle.read()
 
@@ -81,7 +88,7 @@ for chunk in raw.split(","):
 
 if not requested:
     print(json.dumps(
-        [{"url": url, "ref": ref_of.get(url, "")} for url in listed],
+        [entry_of[url] for url in listed],
         separators=(",", ":"),
     ))
     print(f"No repository filter given; all {len(listed)} listed entries "
@@ -136,7 +143,7 @@ if malformed or unknown:
 # order the URLs were typed in.
 wanted = set(selected)
 ordered = [
-    {"url": url, "ref": ref_of.get(url, "")} for url in listed if url in wanted
+    entry_of[url] for url in listed if url in wanted
 ]
 
 print(json.dumps(ordered, separators=(",", ":")))

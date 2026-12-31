@@ -5,9 +5,10 @@ Debian/Ubuntu apt repository hosted on Cloudflare R2 and served at
 
 This repository is the source of truth for that apt repository. `Software.list`
 at the root lists upstream GitHub projects. A manually triggered GitHub Actions
-workflow clones every listed project, builds an `amd64` `.deb` package from its
-`debian/` directory, generates the apt indexes, signs them with a dedicated GPG
-key, and syncs the result to the R2 bucket behind `apt.zhento.zitzhen.cn`.
+workflow clones every listed project, builds `amd64` (and opt-in `arm64`) `.deb`
+packages from its `debian/` directory, generates the apt indexes, signs them
+with a dedicated GPG key, and syncs the result to the R2 bucket behind
+`apt.zhento.zitzhen.cn`.
 
 ## Migration notice
 
@@ -24,14 +25,14 @@ The repository URL changed from `https://apt.zitzhen.cn` to
 
 ## How it works
 
-1. `scripts/parse-software-list.sh` reads `Software.list`, validates and de-duplicates entries.
+1. `scripts/parse-software-list.sh` reads `Software.list`, validates and de-duplicates entries, and `scripts/expand-build-matrix.sh` expands each entry into `amd64` (`ubuntu-latest`) and, when `arm64=true`, `arm64` (`ubuntu-26.04-arm`) build jobs.
 2. `scripts/build-deb.sh` clones each upstream repository, installs its build dependencies with `mk-build-deps`, and runs `dpkg-buildpackage -b -us -uc`. An entry may pin what is built with a `#` fragment (`#tag=`, `#latest-tag`, `#branch=`); without one the upstream default branch is built. See [Pinning an upstream ref](#pinning-an-upstream-ref).
-3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates `Packages`, `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
+3. `scripts/publish-repo.sh` assembles `pool/main/...`, generates per-architecture `Packages` and `Packages.gz`, `Release`, `InRelease`, and `Release.gpg`, then exports the public key.
 4. `scripts/collect-logs.sh` stages each package's build log into `/log/<date>-<run-id>/`, and `scripts/stage-log-index.sh` rebuilds the `/log/` listing from every run directory already in the bucket.
 5. `scripts/generate-index.sh` writes a browsable, scheme-aware `index.html` into the repository root and every subdirectory.
 6. The AWS CLI syncs the published tree to Cloudflare R2. Existing bucket objects are never deleted by the workflow.
 
-The published layout uses suite `stable`, component `main`, and architecture `amd64`:
+The published layout uses suite `stable`, component `main`, and architectures `amd64` (and `arm64` for entries marked `arm64=true`):
 
 ```text
 index.html
@@ -40,8 +41,10 @@ dists/stable/Release
 dists/stable/Release.gpg
 dists/stable/main/binary-amd64/Packages
 dists/stable/main/binary-amd64/Packages.gz
-pool/main/<p>/<package>/<package>_<version>_amd64.deb
-log/<date>-<run-id>/<owner>-<repo>.log
+dists/stable/main/binary-arm64/Packages
+dists/stable/main/binary-arm64/Packages.gz
+pool/main/<p>/<package>/<package>_<version>_<arch>.deb
+log/<date>-<run-id>/<owner>-<repo>-<arch>.log
 apt-key.asc
 apt-key.gpg
 ```
@@ -54,7 +57,7 @@ so past runs are kept instead of being overwritten:
 ```text
 https://apt.zhento.zitzhen.cn/log/                                  # every run
 https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/           # one run
-https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
+https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit-amd64.log
 ```
 
 - The run directory is `<date>-<run-id>`: the current UTC date plus the numeric
@@ -62,9 +65,10 @@ https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
   inside the script rather than passed in from the workflow, because a timestamp
   taken from an unknown `github` context field is silently substituted with an
   empty string.
-- Inside a run directory the file name is `<owner>-<repo>.log`, derived from the
-  `Software.list` URL (`https://github.com/zitzhen/patchsplit` ->
-  `zitzhen-patchsplit.log`).
+- Inside a run directory the file name is `<owner>-<repo>-<arch>.log`, derived
+  from the `Software.list` URL and target architecture
+  (`https://github.com/zitzhen/patchsplit` -> `zitzhen-patchsplit-amd64.log` /
+  `zitzhen-patchsplit-arm64.log`).
 - Each log starts with the upstream URL, the requested ref, start time, runner
   and the workflow commit, and ends with the commit that was actually packaged
   (`source`), the finish time and the build's exit status, so a failed build is
@@ -81,7 +85,7 @@ https://apt.zhento.zitzhen.cn/log/2026-12-01-46640252167/zitzhen-patchsplit.log
 
 Every publish also mirrors the same logs into
 [zitzhen/ZSS-build-History](https://github.com/zitzhen/ZSS-build-History), which
-uses the same `<date>-<run-id>/<owner>-<repo>.log` layout:
+uses the same `<date>-<run-id>/<owner>-<repo>-<arch>.log` layout:
 
 - The README there is regenerated on every publish and carries an index of all
   archived runs, newest first, linking each run's directory and release.
@@ -123,11 +127,14 @@ scripts/generate-index.sh /path/to/staged/repo
 curl -fsSL https://apt.zhento.zitzhen.cn/apt-key.asc \
   | sudo gpg --dearmor -o /usr/share/keyrings/zhento-apt.gpg
 
-echo "deb [signed-by=/usr/share/keyrings/zhento-apt.gpg arch=amd64] https://apt.zhento.zitzhen.cn stable main" \
+echo "deb [signed-by=/usr/share/keyrings/zhento-apt.gpg] https://apt.zhento.zitzhen.cn stable main" \
   | sudo tee /etc/apt/sources.list.d/zhento.list
 
 sudo apt update
 ```
+
+> The repository publishes packages for `amd64` (and `arm64` for entries marked
+> `arm64=true` in `Software.list`) under the `stable` suite and `main` component.
 
 Existing installations still pointing at `https://apt.zitzhen.cn` should replace
 that hostname with `https://apt.zhento.zitzhen.cn` in
@@ -179,12 +186,14 @@ Manifest rules (enforced by `scripts/parse-software-list.sh`):
 - An optional `#` fragment pins what is built instead of following the default
   branch: `#tag=v1.5.1`, `#latest-tag` or `#branch=dev` (see
   [Pinning an upstream ref](#pinning-an-upstream-ref));
+- An optional `arm64=true` / `arm64=false` flag after whitespace controls
+  whether the repository is also built on `arm64` (default `false`);
 - Blank lines and lines starting with `#` are ignored; an inline `#` preceded by
   whitespace starts a comment, while a `#` attached to the URL is the fragment;
-- Duplicate URLs are ignored (a warning is printed); the same URL with two
-  different fragments is an error, since one run publishes one version;
+- Duplicate URLs are ignored (a warning is printed); the same URL with
+  conflicting fragments or `arm64` flags is an error;
 - The upstream repository **must** contain a valid `debian/` directory and
-  produce an `amd64` `.deb`.
+  produce an `amd64` (and, when `arm64=true`, `arm64`) `.deb`.
 
 ## Pinning an upstream ref
 
@@ -254,6 +263,7 @@ The test suites that the **Script checks** workflow runs on every push:
 ./scripts/test-log-release.sh             # log repository mirror and releases
 ./scripts/test-repository-filter.sh       # the repositories input and merge
 ./scripts/test-upstream-ref.sh            # #tag=/#latest-tag/#branch= pins
+./scripts/test-multi-arch.sh              # arm64=true flag, matrix expansion and multi-arch indexing
 ```
 
 Local builds need `git`, `devscripts`, `equivs`, `dpkg-dev`, and `sudo` for installing build dependencies.

@@ -4,8 +4,8 @@ Thanks for your interest in improving this project. This repository is the sourc
 of truth for the apt repository published at
 `https://apt.zhento.zitzhen.cn`. It lists upstream GitHub projects in
 `Software.list`; a manually triggered GitHub Actions workflow builds `amd64`
-`.deb` packages from them, signs the apt indexes, and syncs everything to
-Cloudflare R2.
+(and opt-in `arm64`) `.deb` packages from them, signs the apt indexes, and syncs
+everything to Cloudflare R2.
 
 Contributions are welcome: adding packages, improving the build/publish scripts,
 fixing documentation, and reporting issues are all useful. This guide explains
@@ -76,14 +76,18 @@ Commits without a valid sign-off are rejected by the `commit-msg` hook.
 - The commit that was actually packaged is recorded as `source` in the build log
   under `/log/`, so a `.deb` can always be traced back to one upstream commit
   even when the entry tracks a moving branch or `latest-tag`.
+- An optional `arm64=true` or `arm64=false` flag after whitespace controls
+  whether the repository is also built on `arm64` (omitting it defaults to
+  `false`).
 - Blank lines and lines starting with `#` are ignored; an inline `#` preceded by
   whitespace starts a comment, while a `#` attached to the URL is the fragment.
-- Duplicate URLs are ignored (a warning is printed). The same URL listed with two
-  different fragments is an error: one run publishes one version of a package.
+- Duplicate URLs are ignored (a warning is printed). The same URL listed with
+  conflicting fragments or `arm64` settings is an error.
 - The list must contain at least one entry.
 - The upstream repository **must** contain a `debian/` directory with valid
-  Debian packaging metadata, and the build must produce an `amd64` `.deb`.
-  Check this on the upstream repository before submitting a PR.
+  Debian packaging metadata, and the build must produce an `amd64` (and, when
+  `arm64=true`, `arm64`) `.deb`. Check this on the upstream repository before
+  submitting a PR.
 - Preserve the license header and maintainer block at the top of the file.
 
 Packages are not published by a pull request alone. After a change is merged, a
@@ -99,10 +103,10 @@ Validate the manifest and, when changing the build pipeline, try a local build:
 ./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs
 ```
 
-The parse script prints the JSON build matrix and fails on invalid or empty
-input. The build script clones the upstream repo, installs its build
-dependencies with `mk-build-deps` (which requires `sudo`), and runs
-`dpkg-buildpackage -b -us -uc`; it fails if no `amd64` package is produced.
+The parse script prints the JSON manifest and fails on invalid or empty input.
+The build script clones the upstream repo, installs its build dependencies with
+`mk-build-deps` (which requires `sudo`), and runs `dpkg-buildpackage -b -us -uc`;
+it fails if no `.deb` matching the target architecture (or `all`) is produced.
 
 Check shell syntax for any script you modify:
 
@@ -150,16 +154,17 @@ as `text/plain`.
 Build logs are optional but expected in CI. `scripts/build-deb.sh` accepts a
 third argument, a log path, and mirrors the whole build into it; an optional
 fourth argument pins the ref to build (`latest-tag`, `tag=<name>` or
-`branch=<name>`), the same spec a manifest fragment carries:
+`branch=<name>`), and an optional fifth argument sets the target architecture
+(defaulting to the host architecture):
 
 ```bash
 ./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log
-./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log tag=v1.5.1
+./scripts/build-deb.sh https://github.com/zitzhen/patchsplit /tmp/debs /tmp/logs/patchsplit.log tag=v1.5.1 amd64
 ```
 
 The publish workflow collects those logs with `scripts/collect-logs.sh` into a
 per-run directory, so they are published at
-`https://apt.zhento.zitzhen.cn/log/<date>-<run-id>/<owner>-<repo>.log`. The
+`https://apt.zhento.zitzhen.cn/log/<date>-<run-id>/<owner>-<repo>-<arch>.log`. The
 directory name comes from `scripts/log-run-dir.sh`, and each run keeps its own
 copy rather than overwriting the previous one. That step runs even when a build
 fails, which is why the log is worth writing: it is the artifact that explains a
@@ -212,16 +217,17 @@ ref (empty for the default branch):
 
 ```bash
 ./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
-  https://github.com/zitzhen/patchsplit
+  https://github.com/zitzhen/patchsplit "" amd64
 ./scripts/test-workflow-build-step.sh .github/workflows/publish-apt.yml \
-  https://github.com/zitzhen/patchsplit tag=v1.5.1
+  https://github.com/zitzhen/patchsplit tag=v1.5.1 arm64
 ```
 
-The **Script checks** workflow runs that for every `Software.list` entry with its
-own ref, along with `bash -n` over every script and every workflow `run:` block,
-the test suites above and `scripts/test-upstream-ref.sh`, and a check that the
-workflows only reference real `github.*` context fields. A mistake here therefore
-fails the pull request instead of the next publish.
+The **Script checks** workflow runs that for every expanded `Software.list`
+entry, along with `bash -n` over every script and every workflow `run:` block,
+the test suites above, `scripts/test-upstream-ref.sh` and
+`scripts/test-multi-arch.sh`, and a check that the workflows only reference real
+`github.*` context fields. A mistake here therefore fails the pull request
+instead of the next publish.
 
 The publish workflow also takes an optional `repositories` input: a
 comma-separated list of repository URLs that limits the run to those packages.

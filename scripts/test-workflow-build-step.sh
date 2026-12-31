@@ -9,8 +9,8 @@
 # is caught before it reaches a real CI run.
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 3 ]]; then
-  echo "Usage: test-workflow-build-step.sh <workflow.yml> [matrix-url] [matrix-ref]" >&2
+if [[ $# -lt 1 || $# -gt 4 ]]; then
+  echo "Usage: test-workflow-build-step.sh <workflow.yml> [matrix-url] [matrix-ref] [matrix-arch]" >&2
   exit 1
 fi
 
@@ -18,6 +18,7 @@ workflow="$1"
 matrix_url="${2:-https://github.com/zitzhen/patchsplit}"
 # The ref the manifest pins for this entry, empty for the default branch.
 matrix_ref="${3:-}"
+matrix_arch="${4:-amd64}"
 
 if [[ ! -f "$workflow" ]]; then
   echo "Error: workflow not found: $workflow" >&2
@@ -62,6 +63,7 @@ PY
 # GitHub substitutes the expression before bash ever sees the script.
 sed -i "s|\${{ matrix.url }}|${matrix_url}|g" "$tmp_dir/step.sh"
 sed -i "s|\${{ matrix.ref }}|${matrix_ref}|g" "$tmp_dir/step.sh"
+sed -i "s|\${{ matrix.arch }}|${matrix_arch}|g" "$tmp_dir/step.sh"
 
 if grep -q '\${{' "$tmp_dir/step.sh"; then
   echo "FAIL: an unsubstituted \${{ ... }} expression remains in the run block:" >&2
@@ -73,7 +75,7 @@ fi
 mkdir -p "$tmp_dir/runner_temp/logs" "$tmp_dir/bin"
 cat >"$tmp_dir/bin/fake-build" <<'EOF'
 #!/usr/bin/env bash
-printf 'BUILD url=%s out=%s log=%s ref=%s\n' "$1" "$2" "$3" "${4:-}"
+printf 'BUILD url=%s out=%s log=%s ref=%s arch=%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}"
 EOF
 chmod +x "$tmp_dir/bin/fake-build"
 
@@ -91,18 +93,16 @@ if ! ( cd "$repo_root" && RUNNER_TEMP="$tmp_dir/runner_temp" bash -e "$tmp_dir/s
 fi
 cat "$output"
 
-if ! grep -q "log=$tmp_dir/runner_temp/logs/" "$output"; then
-  echo "FAIL: the log path is not rooted at RUNNER_TEMP; the step is not reading it" >&2
+if ! grep -q "log=$tmp_dir/runner_temp/logs/.*-${matrix_arch}\.log " "$output"; then
+  echo "FAIL: the log path is not rooted at RUNNER_TEMP with arch suffix '${matrix_arch}'" >&2
   exit 1
 fi
 
-# The ref must reach the build script as its own argument. Splicing it into the
-# URL, or dropping it, would silently build the default branch while the log
-# claimed the pinned tag.
-if ! grep -q "ref=$matrix_ref$" "$output"; then
-  echo "FAIL: the ref '$matrix_ref' did not reach build-deb.sh as an argument" >&2
+# The ref and arch must reach the build script as their own arguments.
+if ! grep -q "ref=$matrix_ref arch=$matrix_arch$" "$output"; then
+  echo "FAIL: ref '$matrix_ref' and arch '$matrix_arch' did not reach build-deb.sh as arguments" >&2
   grep 'BUILD ' "$output" >&2
   exit 1
 fi
 
-echo "PASS: build step runs cleanly for $matrix_url (ref='$matrix_ref')"
+echo "PASS: build step runs cleanly for $matrix_url (ref='$matrix_ref', arch='$matrix_arch')"
